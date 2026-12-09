@@ -1,0 +1,16 @@
+.git
+.next
+node_modules
+.env
+.env.*
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+.DS_Store
+
+test-results
+playwright-report
+docker-test-results
+tests
+playwright*.config.ts
+.pnpm-store

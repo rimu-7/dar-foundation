@@ -1,0 +1,15 @@
+.git
+**/node_modules
+**/.next
+**/dist
+**/.env
+**/.env.*
+**/.pnpm-store
+**/test-results
+**/playwright-report
+**/docker-test-results
+frontend/tests
+frontend/playwright*.config.ts
+**/*.tsbuildinfo
+**/next-env.d.ts
+**/.DS_Store

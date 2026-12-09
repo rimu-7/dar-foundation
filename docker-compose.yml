@@ -1,0 +1,159 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: dar_charity_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.docker}
+      POSTGRES_DB: ${POSTGRES_DB:-dar_charity}
+      TZ: Africa/Dar_es_Salaam
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - dar_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-dar_charity}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: dar_charity_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - dar_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  dbtools:
+    profiles: [tools]
+    build:
+      context: ./backend
+      target: tooling
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.docker}@postgres:5432/${POSTGRES_DB:-dar_charity}
+      REDIS_URL: redis://redis:6379
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_STAFF_PASSWORD: ${SEED_STAFF_PASSWORD:-}
+      SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  worker:
+    profiles: [worker, full]
+    build:
+      context: ./backend
+      target: runner
+    command: ["node", "dist/worker.js"]
+    init: true
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DEPLOYMENT_MODE: local
+      DB_POOL_MAX: 4
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.docker}@postgres:5432/${POSTGRES_DB:-dar_charity}
+      REDIS_URL: redis://redis:6379
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env.docker}
+      BETTER_AUTH_URL: ${HONO_PUBLIC_URL:-http://localhost:4000}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      LOCATION_RETENTION_DAYS: ${LOCATION_RETENTION_DAYS:-30}
+      LOCATION_MAX_SESSION_HOURS: ${LOCATION_MAX_SESSION_HOURS:-12}
+      LOCATION_MAX_POINTS_PER_DAY: ${LOCATION_MAX_POINTS_PER_DAY:-6000}
+      UPLOADTHING_TOKEN: ${UPLOADTHING_TOKEN:-}
+      UPLOADTHING_SECRET: ${UPLOADTHING_SECRET:-}
+      UPLOADTHING_APP_ID: ${UPLOADTHING_APP_ID:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    stop_grace_period: 45s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const fs=require('fs');if(Date.now()-fs.statSync('/tmp/worker-heartbeat').mtimeMs>90000)process.exit(1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 4
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: dar_charity_hono_api
+    init: true
+    stop_grace_period: 20s
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DEPLOYMENT_MODE: local
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.docker}@postgres:5432/${POSTGRES_DB:-dar_charity}
+      REDIS_URL: redis://redis:6379
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env.docker}
+      BETTER_AUTH_URL: ${HONO_PUBLIC_URL:-http://localhost:4000}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      LOCATION_RETENTION_DAYS: ${LOCATION_RETENTION_DAYS:-30}
+      LOCATION_MAX_SESSION_HOURS: ${LOCATION_MAX_SESSION_HOURS:-12}
+      LOCATION_MAX_POINTS_PER_DAY: ${LOCATION_MAX_POINTS_PER_DAY:-6000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      CRON_SECRET: ${CRON_SECRET:-}
+      UPLOADTHING_TOKEN: ${UPLOADTHING_TOKEN:-}
+      UPLOADTHING_SECRET: ${UPLOADTHING_SECRET:-}
+      UPLOADTHING_APP_ID: ${UPLOADTHING_APP_ID:-}
+    ports:
+      - "127.0.0.1:${API_PORT:-4000}:4000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 25s
+      retries: 5
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${HONO_PUBLIC_URL:-http://localhost:4000}
+    container_name: dar_charity_web
+    init: true
+    profiles: ["full"]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HONO_INTERNAL_URL: http://api:4000
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+
+volumes:
+  dar_pg_data:
+  dar_redis_data:

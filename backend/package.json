@@ -1,0 +1,44 @@
+{
+  "name": "dar-charity-hono-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "db:push": "drizzle-kit push",
+    "db:seed": "tsx src/db/seed.ts",
+    "db:seed-demo": "tsx src/db/seed-demo.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx src/db/migrate.ts",
+    "db:bootstrap": "tsx src/db/bootstrap-admin.ts",
+    "test:integration": "node --import tsx --test --test-concurrency=1 tests/integration/*.test.ts",
+    "typecheck:tests": "tsc --noEmit -p tsconfig.tests.json",
+    "worker": "tsx src/worker.ts",
+    "start:worker": "node dist/worker.js",
+    "db:baseline": "tsx src/db/baseline.ts",
+    "db:validate": "tsx src/db/validate-constraints.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.6",
+    "@hono/zod-validator": "^0.7.0",
+    "better-auth": "^1.7.29",
+    "dotenv": "^16.4.7",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^4.11.10",
+    "ioredis": "^5.6.0",
+    "postgres": "^3.4.5",
+    "sharp": "0.35.6",
+    "uploadthing": "^7.7.4",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "drizzle-kit": "^0.31.11",
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.2"
+  }
+}

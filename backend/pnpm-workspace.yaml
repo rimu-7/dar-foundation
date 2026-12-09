@@ -1,0 +1,11 @@
+allowBuilds:
+  esbuild: true
+  "@esbuild/linux-arm64": true
+  "@esbuild/linux-x64": true
+  sharp: true
+  msgpackr-extract: false
+
+# UploadThing currently pins older Effect internals; keep security fixes explicit.
+overrides:
+  effect: 3.22.2
+  "@effect/platform": 0.97.2

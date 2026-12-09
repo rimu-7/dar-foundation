@@ -1,0 +1,1029 @@
+import { HTTPException } from "hono/http-exception"
+import {
+  lockEmployeeManagement,
+  validateEmployeeReferences,
+} from "../lib/employee-policy.js"
+import { calendarDate } from "../lib/validation.js"
+import {
+  lockLocationEmployee,
+  stopEmployeeLocations,
+} from "../lib/locations.js"
+import { requestDb } from "../middleware/idempotency.js"
+import { randomUUID } from "node:crypto"
+import { hashPassword } from "better-auth/crypto"
+import { and, desc, eq, ilike, isNull, or, type SQL, sql } from "drizzle-orm"
+import { alias } from "drizzle-orm/pg-core"
+import { Hono } from "hono"
+import { z } from "zod"
+import {
+  account,
+  attendanceRecords,
+  dailyReports,
+  db,
+  departments,
+  employeeProfiles,
+  monthlyRankingArchives,
+  performanceGrades,
+  shifts,
+  user,
+  session as authSessions,
+} from "../db/index.js"
+import { logAudit } from "../lib/audit.js"
+import { cachedQuery, invalidateCacheTags } from "../lib/cache.js"
+import {
+  buildCorporateEmailBase,
+  CORPORATE_EMAIL_DOMAIN,
+  createActivationSecret,
+  activationExpiry,
+  sanitizeEmailLocalPart,
+} from "../lib/employee-email.js"
+import { canAccessEmployeeProfile } from "../lib/scoping.js"
+import {
+  formatCheckInLocationLabel,
+  getEatDateString,
+} from "../lib/timezone.js"
+import { claimProfileAsset } from "../lib/assets.js"
+import {
+  type AppBindings,
+  requireAuth,
+  requireRole,
+} from "../middleware/auth.js"
+
+const registerEmployeeSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, "Full name must be at least 2 characters")
+    .max(120),
+  email: z.string().trim().min(1, "Work email prefix is required").max(254),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .optional(),
+  role: z.enum(["supervisor", "employee"]).default("employee"),
+  departmentId: z.string().min(1, "Department is required"),
+  supervisorId: z.string().nullable().optional(),
+  shiftId: z.string().nullable().optional(),
+  jobTitle: z.string().trim().min(2, "Job title is required").max(120),
+  phone: z.string().trim().max(30).optional().default(""),
+  hireDate: calendarDate.optional(),
+  image: z.string().url().nullable().optional(),
+})
+
+const updateEmployeeSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  role: z.enum(["super_admin", "supervisor", "employee"]),
+  departmentId: z.string().min(1),
+  supervisorId: z.string().nullable().optional(),
+  shiftId: z.string().nullable().optional(),
+  jobTitle: z.string().trim().min(2).max(120),
+  phone: z.string().trim().max(30).optional().default(""),
+  hireDate: calendarDate,
+  image: z.string().url().nullable().optional(),
+})
+
+const toggleStatusSchema = z.object({
+  isActive: z.boolean(),
+})
+
+async function findAvailableNumericPrefix(basePrefix: string): Promise<string> {
+  const cleanBase =
+    sanitizeEmailLocalPart(basePrefix).replace(/\d+$/, "") || "staff"
+  const existingMatches = await db
+    .select({ email: user.email })
+    .from(user)
+    .where(ilike(user.email, `${cleanBase}%@${CORPORATE_EMAIL_DOMAIN}`))
+
+  const taken = new Set(existingMatches.map((r) => r.email.toLowerCase()))
+  for (let suffix = 0; suffix <= 9999; suffix++) {
+    const candidatePrefix = `${cleanBase}${suffix}`
+    if (!taken.has(`${candidatePrefix}@${CORPORATE_EMAIL_DOMAIN}`)) {
+      return candidatePrefix
+    }
+  }
+  return `${cleanBase}${Date.now()}`
+}
+
+export const employeeRoutes = new Hono<AppBindings>()
+
+employeeRoutes.get("/", requireRole(["super_admin"]), async (c) => {
+  const db = requestDb(c)
+  const session = c.get("sessionContext")!
+  const q = c.req.query()
+  const page = Math.max(1, Number(q.page) || 1)
+  const rawPageSize = Number(q.pageSize) || 10
+  const pageSize = [10, 20, 50].includes(rawPageSize) ? rawPageSize : 10
+  const search = (q.search ?? q.q ?? "").trim()
+  const role =
+    q.role === "super_admin" || q.role === "supervisor" || q.role === "employee"
+      ? q.role
+      : "all"
+  const departmentId = q.departmentId?.trim() || "all"
+  const supervisorId = q.supervisorId?.trim() || "all"
+  const shiftId = q.shiftId?.trim() || "all"
+  const status =
+    q.status === "active" || q.status === "inactive" ? q.status : "all"
+
+  const cacheKey = `employees:pg:v1:${session.user.id}:p=${page}:s=${pageSize}:q=${search.toLowerCase()}:r=${role}:d=${departmentId}:sup=${supervisorId}:sh=${shiftId}:st=${status}`
+
+  const cached = await cachedQuery(
+    {
+      key: cacheKey,
+      tags: ["employees", "departments", "shifts"],
+      ttlSeconds: 300,
+    },
+    async () => {
+      const supProfile = alias(employeeProfiles, "sup_profile")
+      const supUser = alias(user, "sup_user")
+      const conditions: SQL[] = []
+
+      if (search) {
+        const pattern = `%${search}%`
+        conditions.push(
+          or(
+            ilike(user.name, pattern),
+            ilike(user.email, pattern),
+            ilike(employeeProfiles.employeeCode, pattern),
+            ilike(employeeProfiles.jobTitle, pattern),
+            ilike(employeeProfiles.phone, pattern)
+          )!
+        )
+      }
+      if (role !== "all") conditions.push(eq(user.role, role))
+      if (departmentId !== "all") {
+        conditions.push(eq(employeeProfiles.departmentId, departmentId))
+      }
+      if (supervisorId === "none") {
+        conditions.push(isNull(employeeProfiles.supervisorId))
+      } else if (supervisorId !== "all") {
+        conditions.push(eq(employeeProfiles.supervisorId, supervisorId))
+      }
+      if (shiftId === "none") {
+        conditions.push(isNull(employeeProfiles.shiftId))
+      } else if (shiftId !== "all") {
+        conditions.push(eq(employeeProfiles.shiftId, shiftId))
+      }
+      if (status === "active") {
+        conditions.push(
+          and(eq(employeeProfiles.isActive, true), eq(user.banned, false))!
+        )
+      } else if (status === "inactive") {
+        conditions.push(
+          or(eq(employeeProfiles.isActive, false), eq(user.banned, true))!
+        )
+      }
+
+      const whereClause = conditions.length > 0 ? and(...conditions) : undefined
+
+      const selectFields = {
+        id: employeeProfiles.id,
+        employeeCode: employeeProfiles.employeeCode,
+        name: user.name,
+        email: user.email,
+        image: user.image,
+        role: user.role,
+        banned: user.banned,
+        departmentId: employeeProfiles.departmentId,
+        departmentName: departments.name,
+        departmentCode: departments.code,
+        supervisorId: employeeProfiles.supervisorId,
+        supervisorName: supUser.name,
+        shiftId: employeeProfiles.shiftId,
+        shiftName: shifts.name,
+        shiftStartTime: shifts.startTime,
+        shiftEndTime: shifts.endTime,
+        gracePeriodMinutes: shifts.gracePeriodMinutes,
+        isFlexibleShift: shifts.isFlexible,
+        requiredDailyMinutes: shifts.requiredDailyMinutes,
+        workingDays: shifts.workingDays,
+        jobTitle: employeeProfiles.jobTitle,
+        phone: employeeProfiles.phone,
+        hireDate: employeeProfiles.hireDate,
+        isActive: employeeProfiles.isActive,
+      }
+
+      const [
+        totalCountRows,
+        filteredCountRows,
+        rawRows,
+        deptRows,
+        shiftRows,
+        supervisorRows,
+      ] = await Promise.all([
+        db.select({ count: sql<number>`COUNT(*)` }).from(employeeProfiles),
+        db
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(employeeProfiles)
+          .innerJoin(user, eq(employeeProfiles.id, user.id))
+          .where(whereClause),
+        db
+          .select(selectFields)
+          .from(employeeProfiles)
+          .innerJoin(user, eq(employeeProfiles.id, user.id))
+          .innerJoin(
+            departments,
+            eq(employeeProfiles.departmentId, departments.id)
+          )
+          .leftJoin(shifts, eq(employeeProfiles.shiftId, shifts.id))
+          .leftJoin(
+            supProfile,
+            eq(employeeProfiles.supervisorId, supProfile.id)
+          )
+          .leftJoin(supUser, eq(supProfile.id, supUser.id))
+          .where(whereClause)
+          .orderBy(
+            desc(employeeProfiles.createdAt),
+            desc(employeeProfiles.employeeCode)
+          )
+          .limit(pageSize)
+          .offset((page - 1) * pageSize),
+        db
+          .select({
+            id: departments.id,
+            name: departments.name,
+            code: departments.code,
+            description: departments.description,
+            isActive: departments.isActive,
+            memberCount: sql<number>`COUNT(CASE WHEN ${employeeProfiles.isActive} = true THEN 1 END)`,
+          })
+          .from(departments)
+          .leftJoin(
+            employeeProfiles,
+            eq(employeeProfiles.departmentId, departments.id)
+          )
+          .groupBy(
+            departments.id,
+            departments.name,
+            departments.code,
+            departments.description,
+            departments.isActive
+          )
+          .orderBy(desc(departments.isActive), departments.name),
+        db
+          .select()
+          .from(shifts)
+          .where(eq(shifts.isActive, true))
+          .orderBy(desc(shifts.createdAt), shifts.name),
+        db
+          .select({
+            id: employeeProfiles.id,
+            employeeCode: employeeProfiles.employeeCode,
+            name: user.name,
+          })
+          .from(employeeProfiles)
+          .innerJoin(user, eq(employeeProfiles.id, user.id))
+          .where(
+            and(
+              eq(employeeProfiles.isActive, true),
+              eq(user.banned, false),
+              or(eq(user.role, "supervisor"), eq(user.role, "super_admin"))
+            )
+          )
+          .orderBy(employeeProfiles.employeeCode),
+      ])
+
+      const totalCount = Number(filteredCountRows[0]?.count ?? 0)
+      const totalDirectoryCount = Number(totalCountRows[0]?.count ?? 0)
+      const totalPages = Math.max(1, Math.ceil(totalCount / pageSize))
+      const effectivePage = Math.min(page, totalPages)
+
+      const finalRows =
+        effectivePage !== page && totalCount > 0
+          ? await db
+              .select(selectFields)
+              .from(employeeProfiles)
+              .innerJoin(user, eq(employeeProfiles.id, user.id))
+              .innerJoin(
+                departments,
+                eq(employeeProfiles.departmentId, departments.id)
+              )
+              .leftJoin(shifts, eq(employeeProfiles.shiftId, shifts.id))
+              .leftJoin(
+                supProfile,
+                eq(employeeProfiles.supervisorId, supProfile.id)
+              )
+              .leftJoin(supUser, eq(supProfile.id, supUser.id))
+              .where(whereClause)
+              .orderBy(
+                desc(employeeProfiles.createdAt),
+                desc(employeeProfiles.employeeCode)
+              )
+              .limit(pageSize)
+              .offset((effectivePage - 1) * pageSize)
+          : rawRows
+
+      const allDepartments = deptRows.map((d) => ({
+        id: d.id,
+        name: d.name,
+        code: d.code,
+        description: d.description ?? null,
+        isActive: Boolean(d.isActive),
+        memberCount: Number(d.memberCount ?? 0),
+      }))
+
+      return {
+        employees: finalRows.map((r) => ({
+          ...r,
+          banned: Boolean(r.banned),
+          isFlexibleShift: Boolean(r.isFlexibleShift),
+          workingDays: Array.isArray(r.workingDays) ? r.workingDays : [],
+        })),
+        departments: allDepartments.filter((d) => d.isActive),
+        allDepartments,
+        shifts: shiftRows,
+        supervisors: supervisorRows,
+        pagination: {
+          page: effectivePage,
+          pageSize,
+          totalCount,
+          totalPages,
+          totalDirectoryCount,
+        },
+        filters: {
+          search,
+          role,
+          departmentId,
+          supervisorId,
+          shiftId,
+          status,
+        },
+      }
+    }
+  )
+
+  return c.json(cached.data)
+})
+
+employeeRoutes.get("/:id", requireAuth(), async (c) => {
+  const db = requestDb(c)
+  const session = c.get("sessionContext")!
+  const targetId = c.req.param("id")
+  const supProfile = alias(employeeProfiles, "sup_profile")
+  const supUser = alias(user, "sup_user")
+  const evalProfile = alias(employeeProfiles, "eval_profile")
+  const evalUser = alias(user, "eval_user")
+
+  const profileRows = await db
+    .select({
+      id: employeeProfiles.id,
+      employeeCode: employeeProfiles.employeeCode,
+      name: user.name,
+      email: user.email,
+      image: user.image,
+      role: user.role,
+      banned: user.banned,
+      isActive: employeeProfiles.isActive,
+      jobTitle: employeeProfiles.jobTitle,
+      phone: employeeProfiles.phone,
+      hireDate: employeeProfiles.hireDate,
+      departmentId: departments.id,
+      departmentName: departments.name,
+      departmentCode: departments.code,
+      supervisorId: employeeProfiles.supervisorId,
+      supervisorName: supUser.name,
+      supervisorCode: supProfile.employeeCode,
+      supervisorPhone: supProfile.phone,
+      shiftId: shifts.id,
+      shiftName: shifts.name,
+      shiftStartTime: shifts.startTime,
+      shiftEndTime: shifts.endTime,
+      gracePeriodMinutes: shifts.gracePeriodMinutes,
+      isFlexibleShift: shifts.isFlexible,
+      requiredDailyMinutes: shifts.requiredDailyMinutes,
+      workingDays: shifts.workingDays,
+    })
+    .from(employeeProfiles)
+    .innerJoin(user, eq(employeeProfiles.id, user.id))
+    .innerJoin(departments, eq(employeeProfiles.departmentId, departments.id))
+    .leftJoin(shifts, eq(employeeProfiles.shiftId, shifts.id))
+    .leftJoin(supProfile, eq(employeeProfiles.supervisorId, supProfile.id))
+    .leftJoin(supUser, eq(supProfile.id, supUser.id))
+    .where(eq(employeeProfiles.id, targetId))
+    .limit(1)
+
+  const emp = profileRows[0]
+  if (!emp) {
+    return c.json({ error: "Employee profile not found." }, 404)
+  }
+
+  if (
+    !canAccessEmployeeProfile(session, {
+      id: emp.id,
+      supervisorId: emp.supervisorId,
+    })
+  ) {
+    return c.json({ error: "Forbidden: Access denied for this profile." }, 403)
+  }
+
+  const [
+    attStatsRows,
+    recentAttendance,
+    recentReports,
+    gradeStatsRows,
+    recentGrades,
+    awards,
+    directReports,
+  ] = await Promise.all([
+    db
+      .select({
+        totalDays: sql<number>`COUNT(*)`,
+        presentDays: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.status} = 'present' THEN 1 ELSE 0 END), 0)`,
+        lateDays: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.status} = 'late' THEN 1 ELSE 0 END), 0)`,
+        totalWorkedMinutes: sql<number>`COALESCE(SUM(${attendanceRecords.workedMinutes}), 0)`,
+        totalLateMinutes: sql<number>`COALESCE(SUM(${attendanceRecords.lateMinutes}), 0)`,
+      })
+      .from(attendanceRecords)
+      .where(eq(attendanceRecords.employeeId, targetId)),
+    db
+      .select()
+      .from(attendanceRecords)
+      .where(eq(attendanceRecords.employeeId, targetId))
+      .orderBy(desc(attendanceRecords.attendanceDate))
+      .limit(20),
+    db
+      .select()
+      .from(dailyReports)
+      .where(eq(dailyReports.employeeId, targetId))
+      .orderBy(desc(dailyReports.reportDate))
+      .limit(20),
+    db
+      .select({
+        count: sql<number>`COUNT(*)`,
+        avgTotal: sql<number>`ROUND(AVG(${performanceGrades.totalScore}), 1)`,
+        bestScore: sql<number>`MAX(${performanceGrades.totalScore})`,
+      })
+      .from(performanceGrades)
+      .where(eq(performanceGrades.employeeId, targetId)),
+    db
+      .select({
+        id: performanceGrades.id,
+        evaluationDate: performanceGrades.evaluationDate,
+        taskCompletionScore: performanceGrades.taskCompletionScore,
+        workQualityScore: performanceGrades.workQualityScore,
+        timelyReportingScore: performanceGrades.timelyReportingScore,
+        productivityScore: performanceGrades.productivityScore,
+        disciplineTeamworkScore: performanceGrades.disciplineTeamworkScore,
+        totalScore: performanceGrades.totalScore,
+        letterGrade: performanceGrades.letterGrade,
+        isAutoCalculated: performanceGrades.isAutoCalculated,
+        remarks: performanceGrades.remarks,
+        evaluatorName: evalUser.name,
+      })
+      .from(performanceGrades)
+      .leftJoin(evalProfile, eq(performanceGrades.evaluatorId, evalProfile.id))
+      .leftJoin(evalUser, eq(evalProfile.id, evalUser.id))
+      .where(eq(performanceGrades.employeeId, targetId))
+      .orderBy(desc(performanceGrades.evaluationDate))
+      .limit(20),
+    db
+      .select({
+        id: monthlyRankingArchives.id,
+        periodKey: monthlyRankingArchives.periodKey,
+        periodLabel: monthlyRankingArchives.periodLabel,
+        winnerAvgScore: monthlyRankingArchives.winnerAvgScore,
+        winnerLetterGrade: monthlyRankingArchives.winnerLetterGrade,
+      })
+      .from(monthlyRankingArchives)
+      .where(eq(monthlyRankingArchives.winnerEmployeeId, targetId))
+      .orderBy(desc(monthlyRankingArchives.periodKey)),
+    db
+      .select({
+        id: employeeProfiles.id,
+        employeeCode: employeeProfiles.employeeCode,
+        name: user.name,
+        jobTitle: employeeProfiles.jobTitle,
+        image: user.image,
+      })
+      .from(employeeProfiles)
+      .innerJoin(user, eq(employeeProfiles.id, user.id))
+      .where(
+        and(
+          eq(employeeProfiles.supervisorId, targetId),
+          eq(employeeProfiles.isActive, true)
+        )
+      )
+      .orderBy(employeeProfiles.employeeCode),
+  ])
+
+  const attS = attStatsRows[0]
+  const gS = gradeStatsRows[0]
+
+  return c.json({
+    employee: {
+      ...emp,
+      banned: Boolean(emp.banned),
+      isFlexibleShift: Boolean(emp.isFlexibleShift),
+      workingDays: Array.isArray(emp.workingDays) ? emp.workingDays : [],
+    },
+    attendanceSummary: {
+      totalDays: Number(attS?.totalDays ?? 0),
+      presentDays: Number(attS?.presentDays ?? 0),
+      lateDays: Number(attS?.lateDays ?? 0),
+      totalWorkedMinutes: Number(attS?.totalWorkedMinutes ?? 0),
+      totalLateMinutes: Number(attS?.totalLateMinutes ?? 0),
+    },
+    gradeSummary: {
+      evaluationsCount: Number(gS?.count ?? 0),
+      avgScore: Number(gS?.avgTotal ?? 0),
+      bestScore: Number(gS?.bestScore ?? 0),
+    },
+    recentAttendance: recentAttendance.map((a) => ({
+      ...a,
+      checkInAt: a.checkInAt ? a.checkInAt.toISOString() : null,
+      checkOutAt: a.checkOutAt ? a.checkOutAt.toISOString() : null,
+      locationLabel: formatCheckInLocationLabel({
+        lat: a.checkInLat,
+        lng: a.checkInLng,
+        accuracy: a.checkInAccuracy,
+        manualLocation: a.checkInManualLocation,
+      }),
+    })),
+    recentReports: recentReports.map((r) => ({
+      ...r,
+      morningSubmittedAt: r.morningSubmittedAt
+        ? r.morningSubmittedAt.toISOString()
+        : null,
+      eveningSubmittedAt: r.eveningSubmittedAt
+        ? r.eveningSubmittedAt.toISOString()
+        : null,
+      attachmentUrls: Array.isArray(r.attachmentUrls) ? r.attachmentUrls : [],
+    })),
+    recentGrades,
+    awards,
+    directReports,
+  })
+})
+
+employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
+  const db = requestDb(c)
+  const session = c.get("sessionContext")!
+  const body = await c.req.json().catch(() => null)
+  const parsed = registerEmployeeSchema.safeParse(body)
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        error: parsed.error.issues[0]?.message ?? "Invalid employee payload.",
+      },
+      400
+    )
+  }
+
+  const cleanPrefix =
+    sanitizeEmailLocalPart(parsed.data.email) ||
+    buildCorporateEmailBase(parsed.data.name)
+  const normalizedEmail = `${cleanPrefix}@${CORPORATE_EMAIL_DOMAIN}`
+  const effectivePassword = createActivationSecret()
+
+  const [existingUser, deptRows, shiftRows, supRows] = await Promise.all([
+    db
+      .select({ id: user.id })
+      .from(user)
+      .where(eq(user.email, normalizedEmail))
+      .limit(1),
+    db
+      .select({ id: departments.id })
+      .from(departments)
+      .where(
+        and(
+          eq(departments.id, parsed.data.departmentId),
+          eq(departments.isActive, true)
+        )
+      )
+      .limit(1),
+    parsed.data.shiftId
+      ? db
+          .select({ id: shifts.id })
+          .from(shifts)
+          .where(
+            and(eq(shifts.id, parsed.data.shiftId), eq(shifts.isActive, true))
+          )
+          .limit(1)
+      : Promise.resolve([]),
+    parsed.data.supervisorId
+      ? db
+          .select({ id: employeeProfiles.id, role: user.role })
+          .from(employeeProfiles)
+          .innerJoin(user, eq(employeeProfiles.id, user.id))
+          .where(
+            and(
+              eq(employeeProfiles.id, parsed.data.supervisorId),
+              eq(employeeProfiles.isActive, true)
+            )
+          )
+          .limit(1)
+      : Promise.resolve([]),
+  ])
+
+  if (existingUser[0]) {
+    const suggestedPrefix = await findAvailableNumericPrefix(cleanPrefix)
+    return c.json(
+      {
+        success: false,
+        error: `An employee with "${normalizedEmail}" already exists. Change the first part of the email (e.g. "${suggestedPrefix}@${CORPORATE_EMAIL_DOMAIN}").`,
+        suggestedPrefix,
+      },
+      409
+    )
+  }
+
+  if (!deptRows[0]) {
+    return c.json(
+      { success: false, error: "Selected department is invalid." },
+      400
+    )
+  }
+  if (parsed.data.shiftId && !shiftRows[0]) {
+    return c.json(
+      { success: false, error: "Selected shift is invalid or inactive." },
+      400
+    )
+  }
+  if (
+    parsed.data.supervisorId &&
+    (!supRows[0] ||
+      (supRows[0].role !== "supervisor" && supRows[0].role !== "super_admin"))
+  ) {
+    return c.json(
+      { success: false, error: "Selected supervisor is invalid." },
+      400
+    )
+  }
+
+  const expiresAt = activationExpiry()
+  const passwordHash = await hashPassword(effectivePassword)
+  const employeeId = randomUUID()
+  const hireDate = parsed.data.hireDate ?? getEatDateString()
+
+  const employeeCode = await db.transaction(async (tx) => {
+    await lockEmployeeManagement(tx, session.user.id)
+    await validateEmployeeReferences(tx, parsed.data)
+    const [allocated] = await tx.execute(
+      sql`SELECT nextval('employee_code_sequence') AS number`
+    )
+    const generatedCode = `DCF-${String(allocated!.number).padStart(4, "0")}`
+
+    await tx.insert(user).values({
+      id: employeeId,
+      name: parsed.data.name,
+      email: normalizedEmail,
+      emailVerified: true,
+      image: parsed.data.image ?? null,
+      role: parsed.data.role,
+      mustChangePassword: true,
+      activationExpiresAt: expiresAt,
+      banned: false,
+    })
+
+    await tx.insert(account).values({
+      id: randomUUID(),
+      accountId: employeeId,
+      providerId: "credential",
+      userId: employeeId,
+      password: passwordHash,
+    })
+
+    await tx.insert(employeeProfiles).values({
+      id: employeeId,
+      employeeCode: generatedCode,
+      departmentId: parsed.data.departmentId,
+      supervisorId: parsed.data.supervisorId || null,
+      shiftId: parsed.data.shiftId || null,
+      jobTitle: parsed.data.jobTitle,
+      phone: parsed.data.phone ?? "",
+      hireDate,
+      isActive: true,
+    })
+
+    await claimProfileAsset(tx, parsed.data.image, employeeId, session.user.id)
+    await logAudit({
+      actorUserId: session.user.id,
+      actorRole: session.user.role,
+      action: "employee.create",
+      entityType: "employee_profile",
+      entityId: employeeId,
+      metadata: {
+        employeeCode: generatedCode,
+        email: normalizedEmail,
+        role: parsed.data.role,
+        departmentId: parsed.data.departmentId,
+        hasPhoto: Boolean(parsed.data.image),
+      },
+      ipAddress: session.ipAddress,
+    })
+    return generatedCode
+  })
+
+  await invalidateCacheTags("employees", "departments", "attendance")
+  return c.json(
+    {
+      success: true,
+      data: {
+        id: employeeId,
+        employeeCode,
+        email: normalizedEmail,
+        temporaryPassword: effectivePassword,
+        activationExpiresAt: expiresAt.toISOString(),
+      },
+    },
+    201
+  )
+})
+
+employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
+  const db = requestDb(c)
+  const session = c.get("sessionContext")!
+  const employeeId = c.req.param("id")
+  const body = await c.req.json().catch(() => null)
+  const parsed = updateEmployeeSchema.safeParse(body)
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        error: parsed.error.issues[0]?.message ?? "Invalid employee update.",
+      },
+      400
+    )
+  }
+
+  const existing = await db
+    .select({
+      id: employeeProfiles.id,
+      image: user.image,
+      role: user.role,
+      supervisorId: employeeProfiles.supervisorId,
+      shiftId: employeeProfiles.shiftId,
+      departmentId: employeeProfiles.departmentId,
+    })
+    .from(employeeProfiles)
+    .innerJoin(user, eq(employeeProfiles.id, user.id))
+    .where(eq(employeeProfiles.id, employeeId))
+    .limit(1)
+
+  const current = existing[0]
+  if (!current) {
+    return c.json({ success: false, error: "Employee profile not found." }, 404)
+  }
+
+  if (current.id === session.user.id && parsed.data.role !== "super_admin") {
+    return c.json(
+      {
+        success: false,
+        error: "You cannot demote your own Super Admin account.",
+      },
+      400
+    )
+  }
+
+  if (parsed.data.supervisorId === employeeId) {
+    return c.json(
+      {
+        success: false,
+        error: "An employee cannot be assigned as their own supervisor.",
+      },
+      400
+    )
+  }
+
+  const nextImage =
+    parsed.data.image === undefined ? current.image : parsed.data.image
+
+  await db.transaction(async (tx) => {
+    await lockEmployeeManagement(tx, session.user.id)
+    await lockLocationEmployee(tx, employeeId)
+    await validateEmployeeReferences(tx, parsed.data, employeeId)
+    const [fresh] = await tx
+      .select({ role: user.role })
+      .from(user)
+      .where(eq(user.id, employeeId))
+      .limit(1)
+      .for("update")
+    if (fresh?.role !== parsed.data.role) {
+      if (!["supervisor", "super_admin"].includes(parsed.data.role)) {
+        const [children] = await tx
+          .select({ id: employeeProfiles.id })
+          .from(employeeProfiles)
+          .where(eq(employeeProfiles.supervisorId, employeeId))
+          .limit(1)
+        if (children)
+          throw new HTTPException(409, {
+            message:
+              "Reassign this supervisor's employees before changing their role.",
+          })
+      }
+      await tx.delete(authSessions).where(eq(authSessions.userId, employeeId))
+    }
+    await claimProfileAsset(
+      tx,
+      nextImage,
+      employeeId,
+      session.user.id,
+      current.image
+    )
+    if (parsed.data.role === "super_admin")
+      await stopEmployeeLocations(
+        tx,
+        employeeId,
+        new Date(),
+        "role_changed",
+        session.user.id,
+        session.user.role
+      )
+    await tx
+      .update(user)
+      .set({
+        name: parsed.data.name,
+        role: parsed.data.role,
+        image: nextImage,
+      })
+      .where(eq(user.id, current.id))
+    await tx
+      .update(employeeProfiles)
+      .set({
+        departmentId: parsed.data.departmentId,
+        supervisorId: parsed.data.supervisorId || null,
+        shiftId: parsed.data.shiftId || null,
+        jobTitle: parsed.data.jobTitle,
+        phone: parsed.data.phone ?? "",
+        hireDate: parsed.data.hireDate,
+      })
+      .where(eq(employeeProfiles.id, employeeId))
+
+    await logAudit({
+      actorUserId: session.user.id,
+      actorRole: session.user.role,
+      action: "employee.update",
+      entityType: "employee_profile",
+      entityId: employeeId,
+      metadata: {
+        before: {
+          role: current.role,
+          departmentId: current.departmentId,
+          supervisorId: current.supervisorId,
+          shiftId: current.shiftId,
+        },
+        after: {
+          role: parsed.data.role,
+          departmentId: parsed.data.departmentId,
+          supervisorId: parsed.data.supervisorId ?? null,
+          shiftId: parsed.data.shiftId ?? null,
+        },
+      },
+      ipAddress: session.ipAddress,
+    })
+  })
+
+  await invalidateCacheTags("employees", "shifts", "attendance", "reports")
+  return c.json({ success: true })
+})
+
+employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
+  const db = requestDb(c)
+  const session = c.get("sessionContext")!
+  const employeeId = c.req.param("id")
+  const body = await c.req.json().catch(() => null)
+  const parsed = toggleStatusSchema.safeParse(body)
+  if (!parsed.success) {
+    return c.json(
+      { success: false, error: "Invalid status toggle request." },
+      400
+    )
+  }
+
+  const existing = await db
+    .select({
+      id: employeeProfiles.id,
+      isActive: employeeProfiles.isActive,
+    })
+    .from(employeeProfiles)
+    .where(eq(employeeProfiles.id, employeeId))
+    .limit(1)
+
+  const target = existing[0]
+  if (!target) {
+    return c.json({ success: false, error: "Employee profile not found." }, 404)
+  }
+
+  if (target.id === session.user.id && !parsed.data.isActive) {
+    return c.json(
+      {
+        success: false,
+        error: "You cannot deactivate your own Super Admin account.",
+      },
+      400
+    )
+  }
+
+  await db.transaction(async (tx) => {
+    await lockEmployeeManagement(tx, session.user.id)
+    await lockLocationEmployee(tx, employeeId)
+    if (!parsed.data.isActive)
+      await tx.delete(authSessions).where(eq(authSessions.userId, employeeId))
+    if (!parsed.data.isActive)
+      await stopEmployeeLocations(
+        tx,
+        employeeId,
+        new Date(),
+        "account_inactive",
+        session.user.id,
+        session.user.role
+      )
+    await tx
+      .update(employeeProfiles)
+      .set({ isActive: parsed.data.isActive })
+      .where(eq(employeeProfiles.id, target.id))
+    await tx
+      .update(user)
+      .set({
+        banned: !parsed.data.isActive,
+        banReason: parsed.data.isActive
+          ? null
+          : "Account deactivated by Super Admin",
+      })
+      .where(eq(user.id, target.id))
+
+    await logAudit({
+      actorUserId: session.user.id,
+      actorRole: session.user.role,
+      action: "employee.toggleStatus",
+      entityType: "employee_profile",
+      entityId: target.id,
+      metadata: { isActive: parsed.data.isActive },
+      ipAddress: session.ipAddress,
+    })
+  })
+
+  await invalidateCacheTags("employees", "attendance")
+  return c.json({ success: true })
+})
+
+employeeRoutes.post(
+  "/:id/activation",
+  requireRole(["super_admin"]),
+  async (c) => {
+    const actor = c.get("sessionContext")!,
+      id = c.req.param("id")
+    if (id === actor.user.id)
+      return c.json({ error: "Use change password for your own account." }, 400)
+    const secret = createActivationSecret(),
+      hash = await hashPassword(secret),
+      expiresAt = activationExpiry()
+    await db.transaction(async (tx) => {
+      await lockEmployeeManagement(tx, actor.user.id)
+      await lockLocationEmployee(tx, id)
+      const [person] = await tx
+        .select({ id: user.id, banned: user.banned })
+        .from(user)
+        .where(eq(user.id, id))
+        .limit(1)
+        .for("update")
+      if (!person || person.banned)
+        throw new HTTPException(404, { message: "Active employee not found." })
+      await stopEmployeeLocations(
+        tx,
+        id,
+        new Date(),
+        "activation_reset",
+        actor.user.id,
+        actor.user.role
+      )
+      await tx
+        .update(user)
+        .set({ mustChangePassword: true, activationExpiresAt: expiresAt })
+        .where(eq(user.id, id))
+      const existing = await tx
+        .update(account)
+        .set({ password: hash })
+        .where(
+          and(eq(account.userId, id), eq(account.providerId, "credential"))
+        )
+        .returning({ id: account.id })
+      if (!existing.length)
+        await tx.insert(account).values({
+          id: randomUUID(),
+          userId: id,
+          accountId: id,
+          providerId: "credential",
+          password: hash,
+        })
+      await tx.delete(authSessions).where(eq(authSessions.userId, id))
+      await logAudit({
+        actorUserId: actor.user.id,
+        actorRole: actor.user.role,
+        action: "employee.activation_reissued",
+        entityType: "employee_profile",
+        entityId: id,
+        ipAddress: actor.ipAddress,
+        metadata: { expiresAt: expiresAt.toISOString() },
+      })
+    })
+    await invalidateCacheTags("employees")
+    return c.json({
+      success: true,
+      data: {
+        temporaryPassword: secret,
+        activationExpiresAt: expiresAt.toISOString(),
+      },
+    })
+  }
+)

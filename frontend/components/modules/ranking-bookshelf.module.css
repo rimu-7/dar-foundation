@@ -1,0 +1,151 @@
+/* Book colors are paired surfaces and inks, independent of chart/button colors. */
+.shelf {
+  --shelf-surface: #f4f6f2;
+  --shelf-border: #d8e1d7;
+  --shelf-rail: #708d79;
+  --shelf-focus: #356c4d;
+  --shelf-selected: #3f6c4c;
+  --book-empty-surface: #e7ede8;
+  --book-empty-ink: #52645a;
+  --book-empty-border: #ced9d0;
+  --book-forest-surface: #234b3f;
+  --book-forest-ink: #f0f6ef;
+  --book-forest-muted: #d4e4d8;
+  --book-forest-border: #315a4c;
+  --book-sage-surface: #c3d3bf;
+  --book-sage-ink: #263f2e;
+  --book-sage-muted: #3e5744;
+  --book-sage-border: #a3b8a1;
+  --book-linen-surface: #e4dfcc;
+  --book-linen-ink: #4c4935;
+  --book-linen-muted: #625f48;
+  --book-linen-border: #c8c1aa;
+  --book-teal-surface: #b6cbc7;
+  --book-teal-ink: #243f3c;
+  --book-teal-muted: #3d5652;
+  --book-teal-border: #94b1aa;
+  background: var(--shelf-surface);
+  border-color: var(--shelf-border);
+}
+
+:global(.dark) .shelf {
+  --shelf-surface: #101c15;
+  --shelf-border: #2d4033;
+  --shelf-rail: #55745f;
+  --shelf-focus: #a2cba9;
+  --shelf-selected: #9cbea1;
+  --book-empty-surface: #1c2b23;
+  --book-empty-ink: #aec2b3;
+  --book-empty-border: #35483b;
+  --book-forest-surface: #244c3c;
+  --book-forest-ink: #eff6e9;
+  --book-forest-muted: #cee2cf;
+  --book-forest-border: #446a53;
+  --book-sage-surface: #344a36;
+  --book-sage-ink: #e3ecd9;
+  --book-sage-muted: #c6d7bc;
+  --book-sage-border: #526b4a;
+  --book-linen-surface: #494535;
+  --book-linen-ink: #f1ead7;
+  --book-linen-muted: #dad0b6;
+  --book-linen-border: #68614a;
+  --book-teal-surface: #2d4644;
+  --book-teal-ink: #e1eee7;
+  --book-teal-muted: #c1d8cf;
+  --book-teal-border: #486561;
+}
+
+.rail {
+  border-bottom: 3px solid var(--shelf-rail);
+}
+
+.shelf [data-bookshelf-viewport] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--shelf-rail) var(--shelf-surface);
+}
+
+.shelf [data-slot="bookshelf-item"] {
+  --book-surface: var(--book-empty-surface);
+  --book-ink: var(--book-empty-ink);
+  --book-muted: var(--book-empty-ink);
+  --book-border: var(--book-empty-border);
+}
+
+.shelf [data-tone="forest"] {
+  --book-surface: var(--book-forest-surface);
+  --book-ink: var(--book-forest-ink);
+  --book-muted: var(--book-forest-muted);
+  --book-border: var(--book-forest-border);
+}
+
+.shelf [data-tone="sage"] {
+  --book-surface: var(--book-sage-surface);
+  --book-ink: var(--book-sage-ink);
+  --book-muted: var(--book-sage-muted);
+  --book-border: var(--book-sage-border);
+}
+
+.shelf [data-tone="linen"] {
+  --book-surface: var(--book-linen-surface);
+  --book-ink: var(--book-linen-ink);
+  --book-muted: var(--book-linen-muted);
+  --book-border: var(--book-linen-border);
+}
+
+.shelf [data-tone="teal"] {
+  --book-surface: var(--book-teal-surface);
+  --book-ink: var(--book-teal-ink);
+  --book-muted: var(--book-teal-muted);
+  --book-border: var(--book-teal-border);
+}
+
+.shelf [data-slot="bookshelf-spine"],
+.shelf [data-slot="bookshelf-cover"] {
+  color: var(--book-ink);
+  background: var(--book-surface);
+  border-color: var(--book-border);
+}
+
+.shelf [data-selected="true"] [data-slot="bookshelf-spine"],
+.shelf [data-selected="true"] [data-slot="bookshelf-cover"] {
+  border-color: var(--shelf-selected);
+}
+
+.shelf
+  [data-slot="bookshelf-trigger"]:focus-visible
+  [data-slot="bookshelf-lift"] {
+  outline: 2px solid var(--shelf-focus);
+  outline-offset: 3px;
+  box-shadow: none;
+}
+
+.date {
+  color: var(--book-muted);
+}
+
+.chip {
+  color: var(--book-ink);
+  background: color-mix(in srgb, var(--book-ink) 8%, var(--book-surface));
+}
+
+.shelf [data-slot="avatar"] {
+  border-color: color-mix(in srgb, var(--book-ink) 22%, var(--book-surface));
+}
+
+.shelf [data-slot="avatar-fallback"] {
+  color: var(--book-ink);
+  background: color-mix(in srgb, var(--book-ink) 8%, var(--book-surface));
+}
+
+.secondary {
+  color: var(--book-muted);
+}
+
+.divider {
+  border-color: color-mix(in srgb, var(--book-ink) 22%, var(--book-surface));
+}
+
+.shelf [data-slot="bookshelf-cover"] ::selection {
+  color: var(--book-surface);
+  background: var(--book-ink);
+}

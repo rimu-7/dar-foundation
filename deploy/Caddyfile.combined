@@ -1,0 +1,58 @@
+{
+	email {$ACME_EMAIL}
+	admin off
+	{$CADDY_GLOBAL_OPTIONS}
+}
+
+{$FRONTEND_DOMAIN:darfoundation.online} {
+	encode zstd gzip
+	header -Server
+	log {
+		format filter {
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			resp_headers>Set-Auth-Token delete
+		}
+	}
+	handle /api/* {
+		request_body {
+			max_size 16MB
+		}
+		reverse_proxy 127.0.0.1:4000 {
+			header_up -CF-Connecting-IP
+			header_up -X-Real-IP
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3000 {
+			header_up -CF-Connecting-IP
+			header_up -X-Real-IP
+		}
+	}
+}
+
+{$API_DOMAIN:backend.darfoundation.online} {
+	header -Server
+	log {
+		format filter {
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			resp_headers>Set-Auth-Token delete
+		}
+	}
+	request_body {
+		max_size 16MB
+	}
+	reverse_proxy 127.0.0.1:4000 {
+		header_up -CF-Connecting-IP
+		header_up -X-Real-IP
+	}
+}
+
+http://:8080 {
+	respond /healthz "ok" 200
+}

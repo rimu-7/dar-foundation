@@ -1,0 +1,77 @@
+# Shared rules for the entire frontend/backend repository.
+
+# Dependencies and package-manager caches
+node_modules/
+.pnpm-store/
+.npm/
+.yarn/cache/
+.pnp
+.pnp.*
+
+# Build output, generated types, and framework caches
+.next/
+.turbo/
+.cache/
+.parcel-cache/
+.vite/
+dist/
+build/
+out/
+*.tsbuildinfo
+next-env.d.ts
+.vercel/
+
+# Test and coverage artifacts
+coverage/
+.nyc_output/
+.eslintcache
+test-results/
+docker-test-results/
+playwright-report/
+playwright/.cache/
+
+# Python caches and virtual environments (deployment tooling)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Real environment files stay local; sanitized examples are versioned.
+.env*
+!.env*.example
+
+# Private keys, local databases, and database backups
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
+*.dump.gz
+*.backup
+*.backup.sql
+*.db
+*.db-*
+*.sql.gz
+*.sqlite
+*.sqlite3
+*.sqlite-*
+.local-backups/
+backups/
+
+# Local-only Compose overrides
+docker-compose.override.yml
+compose.override.yml
+
+# Runtime logs and local editor/OS artifacts
+*.log
+*.log.*
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.idea/

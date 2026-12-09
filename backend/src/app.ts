@@ -1,0 +1,383 @@
+import { browserAuthResponse } from "./lib/auth-response.js"
+import { validateQuery } from "./lib/validation.js"
+import { idempotency } from "./middleware/idempotency.js"
+import { sql } from "drizzle-orm"
+import { Hono } from "hono"
+import { HTTPException } from "hono/http-exception"
+import { compress } from "hono/compress"
+import { cors } from "hono/cors"
+import { bodyLimit } from "hono/body-limit"
+import { secureHeaders } from "hono/secure-headers"
+import { db } from "./db/index.js"
+import { auth } from "./lib/auth.js"
+import {
+  getCacheTelemetrySnapshot,
+  runWithCacheTelemetry,
+} from "./lib/cache.js"
+import { allowedCorsOrigins, env, isOriginAllowed } from "./lib/env.js"
+import { getRedis } from "./lib/redis.js"
+import { getEatDateString } from "./lib/timezone.js"
+import {
+  type AppBindings,
+  attachSession,
+  requireAuth,
+} from "./middleware/auth.js"
+import { rateLimit } from "./middleware/rate-limit.js"
+import { observability, metricsResponse } from "./middleware/observability.js"
+import { analyticsRoutes } from "./routes/analytics.js"
+import { attendanceRoutes } from "./routes/attendance.js"
+import { auditRoutes } from "./routes/audit.js"
+import { authAccountRoutes } from "./routes/auth-account.js"
+import { cronRoutes } from "./routes/cron.js"
+import { dashboardRoutes } from "./routes/dashboard.js"
+import { departmentRoutes } from "./routes/departments.js"
+import { employeeRoutes } from "./routes/employees.js"
+import { gradingRoutes } from "./routes/grading.js"
+import { leaveRoutes } from "./routes/leave.js"
+import { notificationRoutes } from "./routes/notifications.js"
+import { rankingRoutes } from "./routes/rankings.js"
+import { reportRoutes } from "./routes/reports.js"
+import { shiftRoutes } from "./routes/shifts.js"
+import { taskRoutes } from "./routes/tasks.js"
+import { uploadRoutes } from "./routes/uploads.js"
+import { jobRoutes } from "./routes/jobs.js"
+import { mobileRoutes } from "./routes/mobile.js"
+import { adminLocationRoutes } from "./routes/locations.js"
+
+export const app = new Hono<AppBindings>()
+
+app.use(
+  "*",
+  secureHeaders({
+    crossOriginResourcePolicy: "cross-origin",
+    strictTransportSecurity: env.BETTER_AUTH_URL.startsWith("https://"),
+  })
+)
+app.use("*", observability)
+app.use("*", (c, next) =>
+  bodyLimit({
+    maxSize: c.req.path.startsWith("/api/v1/uploads/")
+      ? 16 * 1024 * 1024
+      : 256 * 1024,
+  })(c, next)
+)
+app.use("*", compress())
+app.use("*", async (c, next) => {
+  if (
+    c.req.method === "OPTIONS" &&
+    c.req.header("Access-Control-Request-Private-Network") === "true"
+  ) {
+    c.header("Access-Control-Allow-Private-Network", "true")
+  }
+  await runWithCacheTelemetry(async () => {
+    await next()
+    const telemetry = getCacheTelemetrySnapshot()
+    if (telemetry?.status) {
+      c.header("X-Cache-Status", telemetry.status)
+      c.header("X-Latency-Ms", String(telemetry.latencyMs))
+    }
+  })
+})
+app.use(
+  "*",
+  cors({
+    origin: (origin) => {
+      if (!origin) return allowedCorsOrigins[0] ?? "http://localhost:3000"
+      if (isOriginAllowed(origin)) return origin
+      console.warn(`[cors] Blocked origin: ${origin}`)
+      return ""
+    },
+    allowMethods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    exposeHeaders: [
+      "Content-Length",
+      "X-Cache-Status",
+      "X-Latency-Ms",
+      "X-RateLimit-Limit",
+      "X-RateLimit-Remaining",
+      "Retry-After",
+      "X-Request-ID",
+    ],
+    maxAge: 600,
+    credentials: true,
+  })
+)
+
+// Cheap, distributed IP protection runs before session/database hydration.
+app.use(
+  "/api/*",
+  rateLimit({
+    keyPrefix: "ingress",
+    identity: "ip",
+    windowSeconds: 60,
+    maxRequests: env.INGRESS_RATE_LIMIT,
+    failClosed: true,
+  })
+)
+app.use(
+  "/api/auth/sign-in/email",
+  rateLimit({
+    keyPrefix: "login-ingress",
+    identity: "ip",
+    windowSeconds: 60,
+    maxRequests: 30,
+    failClosed: true,
+  })
+)
+app.use("/api/*", async (c, next) => {
+  if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
+    const origin = c.req.header("origin")
+    if (
+      (origin && !isOriginAllowed(origin)) ||
+      c.req.header("sec-fetch-site") === "cross-site"
+    ) {
+      return c.json({ error: "Untrusted request origin." }, 403)
+    }
+  }
+  return next()
+})
+app.get("/metrics", metricsResponse)
+
+// Keep business account mutations behind the Hono domain commands.
+app.use("/api/auth/*", async (c, next) => {
+  const allowed = new Set([
+    "/api/auth/sign-in/email",
+    "/api/auth/sign-out",
+    "/api/auth/get-session",
+  ])
+  if (!allowed.has(c.req.path))
+    return c.json({ error: "Use the application account endpoints." }, 404)
+  return next()
+})
+
+/**
+ * Infrastructure health endpoint verifying Alpine Postgres + Alpine Redis connectivity.
+ */
+app.get("/health", async (c) => {
+  const startedAt = Date.now()
+  let dbStatus: "ok" | "error" = "error"
+  let redisStatus: "ok" | "error" = "error"
+
+  try {
+    await db.execute(sql`SELECT 1`)
+    await db.execute(sql`SELECT 1 FROM background_jobs LIMIT 0`)
+    await db.execute(sql`SELECT 1 FROM location_points LIMIT 0`)
+    await db.execute(sql`SELECT 1 FROM transaction_outbox LIMIT 0`)
+    await db.execute(sql`SELECT 1 FROM uploaded_assets LIMIT 0`)
+    dbStatus = "ok"
+  } catch (error) {
+    console.error("[health] Postgres check failed:", error)
+  }
+
+  try {
+    const pong = await getRedis().ping()
+    if (pong === "PONG") redisStatus = "ok"
+  } catch (error) {
+    console.error("[health] Redis check failed:", error)
+  }
+
+  const healthy = dbStatus === "ok" && redisStatus === "ok"
+  return c.json(
+    {
+      status: healthy ? "ok" : "degraded",
+      service: "dar-charity-hono-api",
+      environment: env.NODE_ENV,
+      database: "postgresql",
+      dbStatus,
+      redisStatus,
+      eatDate: getEatDateString(),
+      latencyMs: Date.now() - startedAt,
+    },
+    healthy ? 200 : 503
+  )
+})
+
+/**
+ * Better Auth mounted directly on Hono for email/password sign-in, session management, and RBAC.
+ * Native API clients (Bruno, curl, Postman) often omit Origin/Referer even when sending cookies;
+ * allow them cleanly while keeping strict Origin/Fetch-Metadata CSRF checks for browsers.
+ */
+app.get("/api/auth/get-session", attachSession, async (c) => {
+  c.header("Cache-Control", "private, no-store")
+  const current = c.get("sessionContext")
+  if (!current) return c.json(null)
+  const response = await auth.handler(c.req.raw)
+  if (!response.ok) return browserAuthResponse(c.req.raw, response)
+  const value = await response.json()
+  return browserAuthResponse(
+    c.req.raw,
+    new Response(
+      JSON.stringify(
+        value ? { ...value, user: { ...value.user, ...current.user } } : null
+      ),
+      { status: response.status, headers: response.headers }
+    )
+  )
+})
+
+app.on(["POST", "GET"], "/api/auth/*", async (c) => {
+  const req = c.req.raw
+  const hasOrigin = Boolean(
+    req.headers.get("origin") || req.headers.get("referer")
+  )
+  const isBrowserFetch = Boolean(
+    req.headers.get("sec-fetch-site") || req.headers.get("sec-fetch-mode")
+  )
+  if (!hasOrigin && !isBrowserFetch) {
+    const headers = new Headers(req.headers)
+    headers.set("origin", env.BETTER_AUTH_URL)
+    const body =
+      req.method === "GET" || req.method === "HEAD"
+        ? undefined
+        : await req.arrayBuffer()
+    return auth.handler(
+      new Request(req.url, {
+        method: req.method,
+        headers,
+        body,
+      })
+    )
+  }
+  return browserAuthResponse(req, await auth.handler(req))
+})
+
+/**
+ * Hydrate verified session context + apply distributed Redis rate limits across `/api/v1/*`.
+ */
+app.use("/api/v1/*", async (c, next) => {
+  if (c.req.method === "GET") validateQuery(c.req.query())
+  return next()
+})
+app.use("/api/v1/*", attachSession)
+app.use(
+  "/api/v1/*",
+  rateLimit({
+    keyPrefix: "api-read",
+    windowSeconds: 60,
+    maxRequests: 240,
+    methods: ["GET"],
+  })
+)
+app.use(
+  "/api/v1/*",
+  rateLimit({
+    keyPrefix: "api-write",
+    windowSeconds: 60,
+    maxRequests: 60,
+    methods: ["POST", "PUT", "PATCH", "DELETE"],
+  })
+)
+
+app.get("/api/v1", (c) => {
+  return c.json({
+    service: "Dar Charity Foundation Hono API",
+    version: "1.0.0",
+    timezone: "Africa/Dar_es_Salaam",
+    endpoints: [
+      "/health",
+      "/api/auth/*",
+      "/api/v1/me",
+      "/api/v1/auth/change-password",
+      "/api/v1/dashboard",
+      "/api/v1/employees",
+      "/api/v1/departments",
+      "/api/v1/shifts",
+      "/api/v1/attendance",
+      "/api/v1/reports/daily",
+      "/api/v1/grading",
+      "/api/v1/rankings",
+      "/api/v1/tasks",
+      "/api/v1/leave",
+      "/api/v1/analytics",
+      "/api/v1/notifications",
+      "/api/v1/audit",
+      "/api/v1/cron/automation",
+      "/api/v1/uploads/employee-photo",
+      "/api/v1/uploads/field-proof",
+      "/api/v1/mobile/bootstrap",
+      "/api/v1/mobile/tracking",
+      "/api/v1/admin/locations/live",
+    ],
+  })
+})
+
+app.use("/api/v1/*", idempotency)
+
+app.get("/api/v1/me", requireAuth({ allowPasswordChange: true }), (c) => {
+  const session = c.get("sessionContext")!
+  return c.json({
+    ok: true,
+    eatDate: getEatDateString(),
+    user: session.user,
+    profile: session.profile,
+    rankingsPublished: session.rankingsPublished,
+  })
+})
+
+app.route("/api/v1/auth", authAccountRoutes)
+app.route("/api/v1/dashboard", dashboardRoutes)
+app.route("/api/v1/employees", employeeRoutes)
+app.route("/api/v1/departments", departmentRoutes)
+app.route("/api/v1/shifts", shiftRoutes)
+app.route("/api/v1/attendance", attendanceRoutes)
+app.route("/api/v1/reports", reportRoutes)
+app.route("/api/v1/grading", gradingRoutes)
+app.route("/api/v1/rankings", rankingRoutes)
+app.route("/api/v1/tasks", taskRoutes)
+app.route("/api/v1/leave", leaveRoutes)
+app.route("/api/v1/analytics", analyticsRoutes)
+app.route("/api/v1/notifications", notificationRoutes)
+app.route("/api/v1/audit", auditRoutes)
+app.route("/api/v1/cron", cronRoutes)
+app.route("/api/v1/uploads", uploadRoutes)
+app.route("/api/v1/jobs", jobRoutes)
+app.route("/api/v1/mobile", mobileRoutes)
+app.route("/api/v1/admin/locations", adminLocationRoutes)
+
+app.notFound((c) => {
+  return c.json(
+    {
+      error: "Not Found",
+      path: c.req.path,
+    },
+    404
+  )
+})
+
+app.onError((err, c) => {
+  if (err instanceof HTTPException)
+    return c.json({ error: err.message }, err.status)
+  const code =
+    (err as { cause?: { code?: string }; code?: string }).cause?.code ??
+    (err as { code?: string }).code
+  console.error(
+    JSON.stringify({
+      event: "http.error",
+      requestId: c.res.headers.get("X-Request-ID"),
+      name: err.name,
+      code,
+      stack: err.stack
+        ?.split("\n")
+        .filter((line) => line.trim().startsWith("at "))
+        .slice(0, 8)
+        .join("\n"),
+    })
+  )
+  if (code === "23503")
+    return c.json(
+      { error: "A referenced record no longer exists. Refresh and try again." },
+      409
+    )
+  if (code === "23505")
+    return c.json(
+      { error: "A record with these unique details already exists." },
+      409
+    )
+  if (code === "23514") return c.json({ error: "Invalid record values." }, 400)
+  return c.json(
+    {
+      error: "Internal server error",
+      requestId: c.res.headers.get("X-Request-ID"),
+    },
+    500
+  )
+})

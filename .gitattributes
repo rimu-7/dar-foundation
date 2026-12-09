@@ -1,0 +1,23 @@
+# Keep text diffs and Linux container scripts consistent on every platform.
+* text=auto eol=lf
+
+# Preserve binary assets byte-for-byte.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.avif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.zip binary
+*.gz binary
+
+# SVGs, dependency lockfiles, and SQL migrations remain reviewable text.
+*.svg text eol=lf
+pnpm-lock.yaml text eol=lf
+*.sql text eol=lf

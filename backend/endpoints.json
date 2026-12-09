@@ -1,0 +1,488 @@
+{
+  "baseUrl": "http://localhost:4000",
+  "demoAccounts": {
+    "passwordForAll": "{{demoPassword}}",
+    "superAdmin": {
+      "email": "admin@habib.dev",
+      "password": "{{demoPassword}}",
+      "role": "super_admin",
+      "id": "dcf-0001"
+    },
+    "supervisors": [
+      {
+        "name": "Nadia Karim",
+        "email": "supervisor@habib.dev",
+        "password": "{{demoPassword}}",
+        "role": "supervisor",
+        "id": "dcf-0002"
+      },
+      {
+        "name": "Hassan Mwangi",
+        "email": "hassan.supervisor@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "role": "supervisor",
+        "id": "dcf-0004"
+      },
+      {
+        "name": "Grace Mbwambo",
+        "email": "grace.supervisor@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "role": "supervisor",
+        "id": "dcf-0013"
+      }
+    ],
+    "employees": [
+      {
+        "name": "Amina Juma",
+        "email": "amina@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0003"
+      },
+      {
+        "name": "Baraka Mushi",
+        "email": "baraka@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0005"
+      },
+      {
+        "name": "Fatuma Said",
+        "email": "fatuma@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0006"
+      },
+      {
+        "name": "Juma Omari",
+        "email": "juma@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0007"
+      },
+      {
+        "name": "Neema Lucas",
+        "email": "neema@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0008"
+      },
+      {
+        "name": "Ramadhani Ally",
+        "email": "ramadhani@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0009"
+      },
+      {
+        "name": "Zainab Bakari",
+        "email": "zainab@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0010"
+      },
+      {
+        "name": "Musa Kimaro",
+        "email": "musa@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0011"
+      },
+      {
+        "name": "Salma Rashid",
+        "email": "salma@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0012"
+      },
+      {
+        "name": "Bakari Athumani",
+        "email": "bakari@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0014"
+      },
+      {
+        "name": "Rehema Kilonzo (On Leave Today)",
+        "email": "rehema@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0015"
+      },
+      {
+        "name": "Halima Shabani (Inactive Account)",
+        "email": "halima@darfoundation.online",
+        "password": "{{demoPassword}}",
+        "id": "dcf-0016"
+      }
+    ]
+  },
+  "endpoints": {
+    "health": {
+      "check": {
+        "method": "GET",
+        "url": "http://localhost:4000/health"
+      },
+      "manifest": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1"
+      }
+    },
+    "auth": {
+      "login": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/auth/sign-in/email",
+        "body": {
+          "email": "admin@habib.dev",
+          "password": "{{demoPassword}}"
+        }
+      },
+      "me": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/me"
+      },
+      "changePassword": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/auth/change-password",
+        "body": {
+          "currentPassword": "{{demoPassword}}",
+          "newPassword": "NewStrongPassword!99",
+          "confirmPassword": "NewStrongPassword!99"
+        }
+      },
+      "logout": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/auth/sign-out",
+        "body": {}
+      }
+    },
+    "dashboard": {
+      "get": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/dashboard"
+      }
+    },
+    "employees": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/employees?page=1&pageSize=10&status=active"
+      },
+      "getById": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/employees/dcf-0003"
+      },
+      "create": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/employees",
+        "body": {
+          "name": "Ibrahim Nyerere",
+          "email": "ibrahimnyerere",
+          "role": "employee",
+          "departmentId": "dept-field-relief-002",
+          "supervisorId": "dcf-0002",
+          "shiftId": "shift-standard-001",
+          "jobTitle": "Mobile Outreach Coordinator",
+          "phone": "+255713555444",
+          "hireDate": "2026-12-04"
+        }
+      },
+      "update": {
+        "method": "PATCH",
+        "url": "http://localhost:4000/api/v1/employees/dcf-0003",
+        "body": {
+          "name": "Amina Juma",
+          "role": "employee",
+          "departmentId": "dept-field-relief-002",
+          "supervisorId": "dcf-0002",
+          "shiftId": "shift-flexible-002",
+          "jobTitle": "Senior Community Outreach Officer",
+          "phone": "+255711000003",
+          "hireDate": "2026-10-01"
+        }
+      },
+      "toggleStatus": {
+        "method": "PATCH",
+        "url": "http://localhost:4000/api/v1/employees/dcf-0003/status",
+        "body": {
+          "isActive": true
+        }
+      }
+    },
+    "departments": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/departments"
+      },
+      "create": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/departments",
+        "body": {
+          "name": "Emergency Flood Relief",
+          "code": "FLOOD-REL",
+          "description": "Rapid response disaster aid across coastal wards."
+        }
+      },
+      "update": {
+        "method": "PATCH",
+        "url": "http://localhost:4000/api/v1/departments/dept-field-relief-002",
+        "body": {
+          "name": "Field Relief & Outreach",
+          "code": "FIELD-REL",
+          "description": "Direct beneficiary outreach and kit distribution.",
+          "isActive": true
+        }
+      }
+    },
+    "shifts": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/shifts"
+      },
+      "create": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/shifts",
+        "body": {
+          "name": "Weekend Outreach Rotation",
+          "startTime": "09:00",
+          "endTime": "16:00",
+          "gracePeriodMinutes": 15,
+          "isFlexible": false,
+          "requiredDailyMinutes": 420,
+          "workingDays": ["Sat", "Sun"],
+          "isActive": true
+        }
+      },
+      "update": {
+        "method": "PUT",
+        "url": "http://localhost:4000/api/v1/shifts/shift-standard-001",
+        "body": {
+          "name": "Standard Field Shift",
+          "startTime": "08:00",
+          "endTime": "16:30",
+          "gracePeriodMinutes": 15,
+          "isFlexible": false,
+          "requiredDailyMinutes": 510,
+          "workingDays": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+          "isActive": true
+        }
+      },
+      "assign": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/shifts/assign",
+        "body": {
+          "shiftId": "shift-standard-001",
+          "employeeIds": ["dcf-0003"]
+        }
+      }
+    },
+    "attendance": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/attendance?date=2026-12-04&page=1&pageSize=10"
+      },
+      "checkIn": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/attendance/check-in",
+        "body": {
+          "mode": "gps",
+          "lat": -6.77912,
+          "lng": 39.2412,
+          "accuracy": 16,
+          "notes": "Arrived at Mwananyamala distribution point."
+        }
+      },
+      "checkOut": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/attendance/check-out",
+        "body": {
+          "mode": "gps",
+          "lat": -6.77915,
+          "lng": 39.24125,
+          "accuracy": 18,
+          "notes": "Completed field shift cleanly."
+        }
+      }
+    },
+    "reports": {
+      "listDaily": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/reports/daily?date=2026-12-04&page=1&pageSize=10"
+      },
+      "submitMorning": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/reports/daily/morning",
+        "body": {
+          "plannedActivities": "- Verify 30 hygiene kit deliveries in Mwananyamala\n- Follow up on clean water filter requests",
+          "morningWorkLocation": "Mwananyamala, Dar es Salaam"
+        }
+      },
+      "submitEvening": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/reports/daily/evening",
+        "body": {
+          "completedActivities": "Delivered all 30 hygiene kits with verified beneficiary sign-offs.",
+          "pendingActivities": "2 follow-up visits scheduled for tomorrow morning.",
+          "challengesAndComments": "Brief afternoon rain slowed road transit.",
+          "attachmentUrls": []
+        }
+      }
+    },
+    "grading": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/grading?date=2026-12-04"
+      },
+      "submitGrade": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/grading",
+        "body": {
+          "employeeId": "dcf-0005",
+          "evaluationDate": "2026-12-04",
+          "taskCompletionScore": 38,
+          "workQualityScore": 24,
+          "timelyReportingScore": 15,
+          "productivityScore": 9,
+          "disciplineTeamworkScore": 10,
+          "remarks": "Strong field documentation and prompt evening summary."
+        }
+      },
+      "recalculateAll": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/grading/recalculate",
+        "body": {
+          "evaluationDate": "2026-12-04"
+        }
+      },
+      "resetEmployeeGrade": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/grading/reset",
+        "body": {
+          "employeeId": "dcf-0005",
+          "evaluationDate": "2026-12-04"
+        }
+      }
+    },
+    "rankings": {
+      "get": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/rankings?period=latest"
+      },
+      "saveArchive": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/rankings/archives",
+        "body": {
+          "periodKey": "2026-11",
+          "notes": "Verified and locked by Super Admin."
+        }
+      },
+      "togglePublish": {
+        "method": "PATCH",
+        "url": "http://localhost:4000/api/v1/rankings/publish",
+        "body": {
+          "publish": true
+        }
+      }
+    },
+    "tasks": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/tasks"
+      },
+      "create": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/tasks",
+        "body": {
+          "title": "Monthly Mobile Clinic Supply Dispatch",
+          "contentMarkdown": "# Medical Outreach Brief\n\n- Verify cold-chain storage\n- Upload checklist completion notes",
+          "priority": "high",
+          "dueDate": "2026-12-04",
+          "recipientIds": ["dcf-0002"]
+        }
+      },
+      "updateStatus": {
+        "method": "PATCH",
+        "url": "http://localhost:4000/api/v1/tasks/demo-task-emp-002/status",
+        "body": {
+          "status": "completed",
+          "completionNote": "Cold-chain thermometers calibrated and signed off.",
+          "completionAttachments": []
+        }
+      },
+      "remind": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/tasks/demo-task-emp-002/remind"
+      },
+      "delete": {
+        "method": "DELETE",
+        "url": "http://localhost:4000/api/v1/tasks/demo-task-emp-002"
+      }
+    },
+    "leave": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/leave"
+      },
+      "create": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/leave",
+        "body": {
+          "leaveType": "field_transit",
+          "startDate": "2026-12-04",
+          "endDate": "2026-12-04",
+          "reason": "Field coordination trip to Pwani water station.",
+          "attachmentUrls": []
+        }
+      },
+      "review": {
+        "method": "PATCH",
+        "url": "http://localhost:4000/api/v1/leave/demo-leave-pending-001/review",
+        "body": {
+          "decision": "approved",
+          "reviewerNote": "Approved for field water station logistics."
+        }
+      },
+      "cancel": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/leave/demo-leave-pending-001/cancel"
+      }
+    },
+    "analytics": {
+      "get": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/analytics?period=monthly&date=2026-12-04"
+      }
+    },
+    "notifications": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/notifications"
+      },
+      "markAllRead": {
+        "method": "PATCH",
+        "url": "http://localhost:4000/api/v1/notifications",
+        "body": {
+          "markAll": true
+        }
+      }
+    },
+    "audit": {
+      "list": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/audit?group=all&page=1&pageSize=20"
+      }
+    },
+    "cron": {
+      "runAutomation": {
+        "method": "GET",
+        "url": "http://localhost:4000/api/v1/cron/automation?force=1"
+      }
+    },
+    "uploads": {
+      "employeePhoto": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/uploads/employee-photo",
+        "formData": {
+          "file": "<image file>",
+          "name": "employee-avatar"
+        }
+      },
+      "fieldProof": {
+        "method": "POST",
+        "url": "http://localhost:4000/api/v1/uploads/field-proof",
+        "formData": {
+          "file": "<image file>",
+          "name": "field-proof"
+        }
+      }
+    }
+  }
+}

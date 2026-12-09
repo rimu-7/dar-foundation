@@ -1,0 +1,174 @@
+import type { ActionResult } from "@/lib/types/action-result"
+import { z } from "zod"
+import { mutate } from "./mutate"
+
+const optionalPhotoUrlSchema = z
+  .string()
+  .trim()
+  .url("Photo URL must be valid")
+  .max(500)
+  .nullable()
+  .optional()
+
+const registerEmployeeSchema = z.object({
+  name: z.string().trim().min(2, "Full name is required").max(120),
+  email: z
+    .string()
+    .trim()
+    .max(255)
+    .optional()
+    .transform((v) => v?.toLowerCase() ?? ""),
+  image: optionalPhotoUrlSchema,
+  departmentId: z.string().min(1, "Select a department"),
+  jobTitle: z.string().trim().min(2, "Job title is required").max(120),
+  phone: z.string().trim().max(30).optional().default(""),
+  role: z.enum(["employee", "supervisor"]),
+  supervisorId: z.string().nullable().optional(),
+  shiftId: z.string().nullable().optional(),
+  hireDate: z.iso.date().optional(),
+})
+
+const updateEmployeeSchema = z.object({
+  profileId: z.string().min(1),
+  name: z.string().trim().min(2).max(120),
+  image: optionalPhotoUrlSchema,
+  departmentId: z.string().min(1),
+  jobTitle: z.string().trim().min(2).max(120),
+  phone: z.string().trim().max(30).optional().default(""),
+  role: z.enum(["super_admin", "supervisor", "employee"]),
+  supervisorId: z.string().nullable().optional(),
+  shiftId: z.string().nullable().optional(),
+  hireDate: z.iso.date(),
+})
+
+const toggleStatusSchema = z.object({
+  profileId: z.string().min(1),
+  isActive: z.boolean(),
+})
+
+const createDepartmentSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(20)
+    .transform((v) => v.toUpperCase()),
+  description: z.string().trim().max(500).optional().default(""),
+})
+
+const updateDepartmentSchema = z.object({
+  departmentId: z.string().min(1),
+  name: z.string().trim().min(2).max(120),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(20)
+    .transform((v) => v.toUpperCase()),
+  description: z.string().trim().max(500).optional().default(""),
+  isActive: z.boolean(),
+})
+
+export async function registerEmployee(
+  input: z.infer<typeof registerEmployeeSchema>
+): Promise<
+  ActionResult<{
+    employeeCode: string
+    id: string
+    email: string
+    temporaryPassword: string
+    activationExpiresAt: string
+  }>
+> {
+  const parsed = registerEmployeeSchema.safeParse(input)
+  if (!parsed.success)
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? "Please check the form values.",
+    }
+  input = parsed.data
+  return mutate<{
+    employeeCode: string
+    id: string
+    email: string
+    temporaryPassword: string
+    activationExpiresAt: string
+  }>("/employees", "POST", input)
+}
+
+export async function updateEmployee(
+  input: z.infer<typeof updateEmployeeSchema>
+): Promise<ActionResult> {
+  const parsed = updateEmployeeSchema.safeParse(input)
+  if (!parsed.success)
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? "Please check the form values.",
+    }
+  input = parsed.data
+  return mutate(
+    `/employees/${encodeURIComponent(input.profileId)}`,
+    "PATCH",
+    input
+  )
+}
+
+export async function toggleEmployeeStatus(
+  input: z.infer<typeof toggleStatusSchema>
+): Promise<ActionResult> {
+  const parsed = toggleStatusSchema.safeParse(input)
+  if (!parsed.success)
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? "Please check the form values.",
+    }
+  input = parsed.data
+  return mutate(
+    `/employees/${encodeURIComponent(input.profileId)}/status`,
+    "PATCH",
+    input
+  )
+}
+
+export async function createDepartment(
+  input: z.infer<typeof createDepartmentSchema>
+): Promise<ActionResult> {
+  const parsed = createDepartmentSchema.safeParse(input)
+  if (!parsed.success)
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? "Please check the form values.",
+    }
+  input = parsed.data
+  return mutate("/departments", "POST", input)
+}
+
+export async function updateDepartment(
+  input: z.infer<typeof updateDepartmentSchema>
+): Promise<ActionResult> {
+  const parsed = updateDepartmentSchema.safeParse(input)
+  if (!parsed.success)
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? "Please check the form values.",
+    }
+  input = parsed.data
+  return mutate(
+    `/departments/${encodeURIComponent(input.departmentId)}`,
+    "PATCH",
+    input
+  )
+}
+
+export async function reissueEmployeeActivation(
+  profileId: string
+): Promise<
+  ActionResult<{ temporaryPassword: string; activationExpiresAt: string }>
+> {
+  return mutate(
+    `/employees/${encodeURIComponent(profileId)}/activation`,
+    "POST",
+    {}
+  )
+}

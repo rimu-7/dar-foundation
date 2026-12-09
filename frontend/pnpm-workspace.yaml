@@ -1,0 +1,16 @@
+packages: []
+
+allowBuilds:
+  sharp: true
+  unrs-resolver: true
+  msw: false
+  esbuild: true
+  core-js: false
+  msgpackr-extract: false
+  protobufjs: false
+
+# Better Auth's optional server adapters are unused by this frontend; keep their
+# resolved packages patched without downgrading the esbuild used by tsx.
+overrides:
+  drizzle-orm: 0.45.4
+  "@esbuild-kit/core-utils>esbuild": 0.25.12
