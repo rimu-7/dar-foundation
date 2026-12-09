@@ -13,9 +13,9 @@ x-api-environment: &api-environment
   DATABASE_URL: postgresql://${SERVICE_USER_POSTGRES}:${SERVICE_PASSWORD_64_POSTGRES}@postgres:5432/${POSTGRES_DB:-dar_foundation}
   REDIS_URL: redis://redis:6379
   BETTER_AUTH_SECRET: ${SERVICE_HEX_64_AUTH}
-  BETTER_AUTH_URL: ${HONO_PUBLIC_URL:?Set HONO_PUBLIC_URL in Coolify}
-  FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL in Coolify}
-  CORS_ORIGINS: ${FRONTEND_URL:?Set FRONTEND_URL in Coolify}
+  BETTER_AUTH_URL: https://${COOLIFY_FQDN:?Set one HTTPS domain in Coolify}
+  FRONTEND_URL: https://${COOLIFY_FQDN:?Set one HTTPS domain in Coolify}
+  CORS_ORIGINS: https://${COOLIFY_FQDN:?Set one HTTPS domain in Coolify}
   CRON_SECRET: ${SERVICE_HEX_64_CRON}
   LOCATION_RETENTION_DAYS: ${LOCATION_RETENTION_DAYS:-30}
   LOCATION_MAX_SESSION_HOURS: ${LOCATION_MAX_SESSION_HOURS:-12}
@@ -82,8 +82,8 @@ services:
       target: tooling
     environment:
       <<: *api-environment
-      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
-      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@${COOLIFY_FQDN}}
+      SEED_ADMIN_PASSWORD: ${SERVICE_PASSWORD_64_ADMIN}
     command: ["node", "dist/db/bootstrap-admin.js"]
     depends_on:
       migrate:
@@ -117,7 +117,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: ${FRONTEND_URL:?Set FRONTEND_URL in Coolify}
+        NEXT_PUBLIC_API_URL: https://${COOLIFY_FQDN:?Set one HTTPS domain in Coolify}
     environment:
       HONO_INTERNAL_URL: http://api:4000
     depends_on:
