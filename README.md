@@ -232,6 +232,41 @@ Both hostnames can run on the same server and public IP:
 | `darfoundation.online`         | Next.js frontend on port 3000            |
 | `backend.darfoundation.online` | Hono API and authentication on port 4000 |
 
+### Deploy with Coolify
+
+Use the dedicated `compose.coolify.yml` when Coolify manages the server's
+reverse proxy. Do not select the root `docker-compose.yml` (local development)
+or `compose.production.yml` (the latter starts its own Caddy proxy on ports 80
+and 443). In the Coolify Git repository resource, choose the Docker Compose
+build strategy, keep the base directory at `/`, and set Docker Compose Location
+to `compose.coolify.yml`.
+
+Set these resource environment variables in Coolify:
+
+```dotenv
+FRONTEND_URL=https://darfoundation.online
+HONO_PUBLIC_URL=https://backend.darfoundation.online
+```
+
+Coolify generates and retains the database username/password and the auth and
+cron secrets through the `SERVICE_*` variables referenced in the Compose file.
+Do not replace them with empty values. Optional database pool and upload settings
+can also be set in the resource environment.
+
+In Coolify's **Domains** settings, route the frontend hostname to service `web`
+on internal port `3000`. Route path `/api` on that same hostname to service
+`api` on internal port `4000`; this keeps browser authentication same-origin.
+Optionally route `backend.darfoundation.online` to `api` on port `4000` for
+native clients. Point both DNS records to the Contabo server and let Coolify
+manage TLS. PostgreSQL and Redis are private Compose services and should not be
+given public domains or ports.
+
+For the first deployment only, set `SEED_ADMIN_EMAIL` and a unique
+`SEED_ADMIN_PASSWORD` (at least 12 characters), and set `COMPOSE_PROFILES` to
+`bootstrap`. This runs the idempotent administrator bootstrap after migrations.
+After it succeeds, remove `COMPOSE_PROFILES` and `SEED_ADMIN_PASSWORD` from
+Coolify and redeploy. Never enable the development demo seed in production.
+
 `compose.production.yml` provides two mutually exclusive modes. The `combined`
 profile runs Next.js, Hono, the worker, and Caddy in **one application container** using
 Supervisor. PostgreSQL and Redis remain separate services with persistent volumes.

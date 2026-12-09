@@ -1,0 +1,175 @@
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-api-environment: &api-environment
+  NODE_ENV: production
+  DEPLOYMENT_MODE: production
+  PORT: 4000
+  DB_POOL_MAX: ${DB_POOL_MAX:-10}
+  TRUST_PROXY: "true"
+  DATABASE_URL: postgresql://${SERVICE_USER_POSTGRES}:${SERVICE_PASSWORD_64_POSTGRES}@postgres:5432/${POSTGRES_DB:-dar_foundation}
+  REDIS_URL: redis://redis:6379
+  BETTER_AUTH_SECRET: ${SERVICE_HEX_64_AUTH}
+  BETTER_AUTH_URL: ${HONO_PUBLIC_URL:?Set HONO_PUBLIC_URL in Coolify}
+  FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL in Coolify}
+  CORS_ORIGINS: ${FRONTEND_URL:?Set FRONTEND_URL in Coolify}
+  CRON_SECRET: ${SERVICE_HEX_64_CRON}
+  LOCATION_RETENTION_DAYS: ${LOCATION_RETENTION_DAYS:-30}
+  LOCATION_MAX_SESSION_HOURS: ${LOCATION_MAX_SESSION_HOURS:-12}
+  LOCATION_MAX_POINTS_PER_DAY: ${LOCATION_MAX_POINTS_PER_DAY:-6000}
+  UPLOADTHING_TOKEN: ${UPLOADTHING_TOKEN:-}
+  UPLOADTHING_SECRET: ${UPLOADTHING_SECRET:-}
+  UPLOADTHING_APP_ID: ${UPLOADTHING_APP_ID:-}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${SERVICE_USER_POSTGRES}
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_POSTGRES}
+      POSTGRES_DB: ${POSTGRES_DB:-dar_foundation}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    logging: *logging
+
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: tooling
+    environment: *api-environment
+    command: ["node", "dist/db/migrate.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+  bootstrap:
+    profiles: ["bootstrap"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: tooling
+    environment:
+      <<: *api-environment
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    command: ["node", "dist/db/bootstrap-admin.js"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+    logging: *logging
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: runner
+    environment: *api-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    expose: ["4000"]
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    stop_grace_period: 20s
+    restart: unless-stopped
+    logging: *logging
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${FRONTEND_URL:?Set FRONTEND_URL in Coolify}
+    environment:
+      HONO_INTERNAL_URL: http://api:4000
+    depends_on:
+      api:
+        condition: service_healthy
+    expose: ["3000"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache:uid=1001,gid=1001,mode=0700,size=134217728
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    stop_grace_period: 20s
+    restart: unless-stopped
+    logging: *logging
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: runner
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *api-environment
+      DB_POOL_MAX: ${WORKER_DB_POOL_MAX:-4}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    stop_grace_period: 45s
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const fs=require('fs');if(Date.now()-fs.statSync('/tmp/worker-heartbeat').mtimeMs>90000)process.exit(1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 4
+
+volumes:
+  postgres_data:
+  redis_data:
