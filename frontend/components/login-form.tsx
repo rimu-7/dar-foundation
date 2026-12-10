@@ -11,11 +11,20 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
   Field,
   FieldDescription,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field"
+import { Textarea } from "@/components/ui/textarea"
 import {
   InputGroup,
   InputGroupAddon,
@@ -24,12 +33,22 @@ import {
 } from "@/components/ui/input-group"
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
+import { requestPasswordReset } from "@/lib/api/auth"
 import { ApiError, apiRequest } from "@/lib/api/client"
 import { getQueryClient } from "@/lib/api/query-client"
 import { signIn } from "@/lib/auth-client"
 import { safeReturnPath } from "@/lib/navigation"
 import type { PortalSession } from "@/lib/types/session"
-import { AlertCircle, Eye, EyeOff, Landmark, Lock, Mail } from "lucide-react"
+import {
+  AlertCircle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Landmark,
+  Lock,
+  Mail,
+} from "lucide-react"
 import { useRouter, useSearchParams } from "next/navigation"
 import * as React from "react"
 
@@ -45,6 +64,28 @@ export function LoginForm({ initialError }: { initialError?: string }) {
       : null
   )
   const [submitting, setSubmitting] = React.useState(false)
+  const [forgotOpen, setForgotOpen] = React.useState(false)
+  const [forgotEmail, setForgotEmail] = React.useState("")
+  const [forgotNote, setForgotNote] = React.useState("")
+  const [forgotSubmitting, setForgotSubmitting] = React.useState(false)
+  const [forgotError, setForgotError] = React.useState<string | null>(null)
+  const [forgotSuccess, setForgotSuccess] = React.useState<string | null>(null)
+
+  async function handleForgotSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    setForgotError(null)
+    setForgotSubmitting(true)
+    const result = await requestPasswordReset({
+      email: forgotEmail.trim(),
+      note: forgotNote.trim() || undefined,
+    })
+    setForgotSubmitting(false)
+    if (!result.success) {
+      setForgotError(result.error)
+      return
+    }
+    setForgotSuccess(result.data.message)
+  }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -140,7 +181,22 @@ export function LoginForm({ initialError }: { initialError?: string }) {
             </Field>
 
             <Field>
-              <FieldLabel htmlFor="password">Password</FieldLabel>
+              <div className="flex items-center justify-between gap-2">
+                <FieldLabel htmlFor="password">Password</FieldLabel>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotEmail(email.trim())
+                    setForgotNote("")
+                    setForgotError(null)
+                    setForgotSuccess(null)
+                    setForgotOpen(true)
+                  }}
+                  className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  Forgot password?
+                </button>
+              </div>
               <InputGroup>
                 <InputGroupAddon align="inline-start">
                   <Lock />
@@ -191,6 +247,101 @@ export function LoginForm({ initialError }: { initialError?: string }) {
         <span>Africa/Dar_es_Salaam (EAT)</span>
         <span>darfoundation.online</span>
       </CardFooter>
+
+      <Dialog open={forgotOpen} onOpenChange={setForgotOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyRound className="size-4 text-primary" />
+              <span>Request Password Reset</span>
+            </DialogTitle>
+            <DialogDescription>
+              Forgot your password? Send a reset request to the Super
+              Administrator. Once reset, sign in with the temporary password
+              they share to set a new personal password.
+            </DialogDescription>
+          </DialogHeader>
+
+          {forgotSuccess ? (
+            <div className="space-y-4 py-2">
+              <Alert>
+                <CheckCircle2 className="text-primary" />
+                <AlertTitle>Request sent</AlertTitle>
+                <AlertDescription>{forgotSuccess}</AlertDescription>
+              </Alert>
+              <DialogFooter>
+                <Button type="button" onClick={() => setForgotOpen(false)}>
+                  Back to Sign In
+                </Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <form onSubmit={handleForgotSubmit} className="space-y-4">
+              {forgotError && (
+                <Alert variant="destructive">
+                  <AlertCircle />
+                  <AlertTitle>Unable to send request</AlertTitle>
+                  <AlertDescription>{forgotError}</AlertDescription>
+                </Alert>
+              )}
+
+              <FieldGroup className="gap-4">
+                <Field>
+                  <FieldLabel htmlFor="forgot-email">
+                    Organization Email
+                  </FieldLabel>
+                  <InputGroup>
+                    <InputGroupAddon align="inline-start">
+                      <Mail />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      id="forgot-email"
+                      type="email"
+                      placeholder="name@darfoundation.online"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      required
+                    />
+                  </InputGroup>
+                </Field>
+
+                <Field>
+                  <FieldLabel htmlFor="forgot-note">
+                    Note for Admin (optional)
+                  </FieldLabel>
+                  <Textarea
+                    id="forgot-note"
+                    rows={3}
+                    maxLength={300}
+                    placeholder="Optional context (e.g. locked out on new device)"
+                    value={forgotNote}
+                    onChange={(e) => setForgotNote(e.target.value)}
+                  />
+                </Field>
+              </FieldGroup>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setForgotOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={forgotSubmitting || !forgotEmail.trim()}
+                >
+                  {forgotSubmitting && <Spinner />}
+                  <span>
+                    {forgotSubmitting ? "Sending..." : "Send Reset Request"}
+                  </span>
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </Card>
   )
 }

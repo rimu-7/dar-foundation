@@ -1,5 +1,6 @@
 "use client"
 
+import { ChangeOwnPasswordDialog } from "@/components/change-own-password-dialog"
 import { CookieLocationBanner } from "@/components/cookie-location-banner"
 import { EmployeeAvatar } from "@/components/employee-identity"
 import {
@@ -68,6 +69,7 @@ import {
   FileSpreadsheet,
   FileText,
   History,
+  KeyRound,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -396,6 +398,7 @@ export function AppShell({
   const [accountNotice, setAccountNotice] = React.useState<string | null>(null)
   const [signingOut, setSigningOut] = React.useState(false)
   const [revokingOther, setRevokingOther] = React.useState(false)
+  const [changePasswordOpen, setChangePasswordOpen] = React.useState(false)
   const [navPendingHref, setNavPendingHref] = React.useState<string | null>(
     null
   )
@@ -549,6 +552,12 @@ export function AppShell({
                   </DropdownMenuGroup>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
+                    onClick={() => setChangePasswordOpen(true)}
+                  >
+                    <KeyRound />
+                    <span>Change password</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
                     disabled={revokingOther}
                     onClick={handleRevokeOtherSessions}
                   >
@@ -692,6 +701,10 @@ export function AppShell({
         </div>
       </SidebarInset>
       {user.role !== "super_admin" && <CookieLocationBanner />}
+      <ChangeOwnPasswordDialog
+        open={changePasswordOpen}
+        onOpenChange={setChangePasswordOpen}
+      />
     </SidebarProvider>
   )
 }

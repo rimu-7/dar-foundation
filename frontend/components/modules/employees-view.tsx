@@ -9,8 +9,13 @@ import {
   type ActivationCredential,
 } from "@/components/activation-credential-dialog"
 import { BackendPagination } from "@/components/backend-pagination"
+import { EmployeeAvatar } from "@/components/employee-identity"
 import { EmployeePhotoUploader } from "@/components/modules/employee-photo-uploader"
 import { AccordionListSkeleton } from "@/components/page-skeleton"
+import {
+  ResetPasswordDialog,
+  type ResetPasswordTarget,
+} from "@/components/reset-password-dialog"
 import {
   Accordion,
   AccordionContent,
@@ -77,8 +82,9 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import {
   createDepartment,
+  dismissPasswordResetRequest,
+  fetchPasswordResetRequests,
   registerEmployee,
-  reissueEmployeeActivation,
   toggleEmployeeStatus,
   updateDepartment,
   updateEmployee,
@@ -96,6 +102,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  KeyRound,
   Mail,
   Pencil,
   Phone,
@@ -105,7 +112,9 @@ import {
   UserCheck,
   UserPlus,
   UserX,
+  X,
 } from "lucide-react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import * as React from "react"
@@ -117,7 +126,19 @@ export function EmployeesView({
   rowHeaders,
 }: EmployeesViewProps & { rowHeaders: Record<string, React.ReactNode> }) {
   const router = useRouter()
+  const queryClient = useQueryClient()
   const [isPending, startTransition] = React.useTransition()
+  const [resetTarget, setResetTarget] =
+    React.useState<ResetPasswordTarget | null>(null)
+  const [dismissingRequestId, setDismissingRequestId] = React.useState<
+    string | null
+  >(null)
+
+  const { data: resetRequests = [] } = useQuery({
+    queryKey: ["password-reset-requests"],
+    queryFn: fetchPasswordResetRequests,
+    staleTime: 15_000,
+  })
   const [isNavPending, startNavTransition] = React.useTransition()
   const [search, setSearch] = useSyncedField(data.filters.search)
   const [roleFilter, setRoleFilter] = useSyncedField(data.filters.role)
@@ -519,6 +540,117 @@ export function EmployeesView({
         credential={credential}
         onClose={() => setCredential(null)}
       />
+      <ResetPasswordDialog
+        target={resetTarget}
+        onClose={() => setResetTarget(null)}
+        onCompleted={() => {
+          void queryClient.invalidateQueries({
+            queryKey: ["password-reset-requests"],
+          })
+          router.refresh()
+        }}
+      />
+      {resetRequests.length > 0 && (
+        <Card className="border-amber-500/40 bg-amber-500/5 shadow-xs">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="size-4 text-amber-600 dark:text-amber-400" />
+                <CardTitle className="text-base">
+                  Pending Password Reset Requests ({resetRequests.length})
+                </CardTitle>
+              </div>
+              <Badge variant="secondary">Action required</Badge>
+            </div>
+            <CardDescription>
+              Staff members below requested a password reset from the sign-in
+              page. Set a temporary password and share it privately — they will
+              be forced to set a personal password on next login.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {resetRequests.map((req) => (
+              <div
+                key={req.id}
+                className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <EmployeeAvatar
+                    name={req.name}
+                    image={req.image}
+                    size="sm"
+                    shape="circle"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-foreground">
+                        {req.name}
+                      </span>
+                      <Badge variant="outline" className="text-[11px]">
+                        {ROLE_LABELS[req.role as AppRole] ?? req.role}
+                      </Badge>
+                      {req.employeeCode && (
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {req.employeeCode}
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {req.email}
+                      {req.departmentName ? ` · ${req.departmentName}` : ""}
+                    </div>
+                    {req.note && (
+                      <p className="text-xs text-foreground/80">
+                        Note: &ldquo;{req.note}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      setResetTarget({
+                        profileId: req.userId,
+                        name: req.name,
+                        email: req.email,
+                        employeeCode: req.employeeCode,
+                      })
+                    }
+                  >
+                    <KeyRound />
+                    <span>Reset password</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={dismissingRequestId === req.id}
+                    onClick={async () => {
+                      setDismissingRequestId(req.id)
+                      const res = await dismissPasswordResetRequest(req.id)
+                      setDismissingRequestId(null)
+                      if (res.success) {
+                        void queryClient.invalidateQueries({
+                          queryKey: ["password-reset-requests"],
+                        })
+                      } else {
+                        setFeedback({
+                          type: "error",
+                          title: "Could not dismiss request",
+                          text: res.error,
+                        })
+                      }
+                    }}
+                  >
+                    {dismissingRequestId === req.id ? <Spinner /> : <X />}
+                    <span>Dismiss</span>
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
       {feedback && (
         <Alert variant={feedback.type === "error" ? "destructive" : "default"}>
           {feedback.type === "error" ? (
@@ -1393,27 +1525,17 @@ export function EmployeesView({
                               size="sm"
                               variant="outline"
                               disabled={isPending}
-                              onClick={() => {
-                                startTransition(async () => {
-                                  const result =
-                                    await reissueEmployeeActivation(
-                                      emp.profileId
-                                    )
-                                  if (result.success)
-                                    setCredential({
-                                      email: emp.email,
-                                      ...result.data,
-                                    })
-                                  else
-                                    setFeedback({
-                                      type: "error",
-                                      title: "Activation failed",
-                                      text: result.error,
-                                    })
+                              onClick={() =>
+                                setResetTarget({
+                                  profileId: emp.profileId,
+                                  name: emp.name,
+                                  email: emp.email,
+                                  employeeCode: emp.employeeCode,
                                 })
-                              }}
+                              }
                             >
-                              Reissue activation
+                              <KeyRound />
+                              <span>Reset password</span>
                             </Button>
                           )}
                           {!isSelf && (

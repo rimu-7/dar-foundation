@@ -6,7 +6,7 @@ x-logging: &logging
 
 x-api-environment: &api-environment
   NODE_ENV: production
-  DEPLOYMENT_MODE: production
+  DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-production}
   PORT: 4000
   DB_POOL_MAX: ${DB_POOL_MAX:-10}
   TRUST_PROXY: "true"
@@ -16,7 +16,7 @@ x-api-environment: &api-environment
   BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://api.darfoundation.online}
   FRONTEND_URL: ${FRONTEND_URL:-https://darfoundation.online}
   CORS_ORIGINS: ${CORS_ORIGINS:-https://darfoundation.online}
-  COOKIE_DOMAIN: ${COOKIE_DOMAIN:-.darfoundation.online}
+  COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
   CRON_SECRET: ${CRON_SECRET:?Set CRON_SECRET in Coolify}
   LOCATION_RETENTION_DAYS: ${LOCATION_RETENTION_DAYS:-30}
   LOCATION_MAX_SESSION_HOURS: ${LOCATION_MAX_SESSION_HOURS:-12}
@@ -91,6 +91,8 @@ services:
       redis:
         condition: service_healthy
     expose: ["4000"]
+    ports:
+      - "${API_HOST_PORT:-4000}:4000"
     init: true
     read_only: true
     tmpfs: [/tmp]
