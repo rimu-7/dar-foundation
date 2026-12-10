@@ -23,6 +23,7 @@ import {
   departments,
   employeeProfiles,
   monthlyRankingArchives,
+  passwordResetRequests,
   performanceGrades,
   shifts,
   user,
@@ -353,6 +354,87 @@ employeeRoutes.get("/", requireRole(["super_admin"]), async (c) => {
 
   return c.json(cached.data)
 })
+
+employeeRoutes.get(
+  "/password-reset-requests",
+  requireRole(["super_admin"]),
+  async (c) => {
+    const rows = await db
+      .select({
+        id: passwordResetRequests.id,
+        userId: passwordResetRequests.userId,
+        email: passwordResetRequests.email,
+        note: passwordResetRequests.note,
+        status: passwordResetRequests.status,
+        requestedAt: passwordResetRequests.requestedAt,
+        name: user.name,
+        role: user.role,
+        image: user.image,
+        employeeCode: employeeProfiles.employeeCode,
+        jobTitle: employeeProfiles.jobTitle,
+        departmentName: departments.name,
+      })
+      .from(passwordResetRequests)
+      .innerJoin(user, eq(user.id, passwordResetRequests.userId))
+      .leftJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
+      .leftJoin(departments, eq(departments.id, employeeProfiles.departmentId))
+      .where(eq(passwordResetRequests.status, "pending"))
+      .orderBy(desc(passwordResetRequests.requestedAt))
+      .limit(50)
+
+    return c.json({
+      success: true,
+      data: rows.map((row) => ({
+        ...row,
+        requestedAt: row.requestedAt.toISOString(),
+      })),
+    })
+  }
+)
+
+employeeRoutes.post(
+  "/password-reset-requests/:requestId/dismiss",
+  requireRole(["super_admin"]),
+  async (c) => {
+    const actor = c.get("sessionContext")!
+    const requestId = c.req.param("requestId")
+
+    const [updated] = await db
+      .update(passwordResetRequests)
+      .set({
+        status: "dismissed",
+        resolvedAt: new Date(),
+        resolvedByUserId: actor.user.id,
+      })
+      .where(
+        and(
+          eq(passwordResetRequests.id, requestId),
+          eq(passwordResetRequests.status, "pending")
+        )
+      )
+      .returning({
+        id: passwordResetRequests.id,
+        userId: passwordResetRequests.userId,
+      })
+
+    if (!updated) {
+      return c.json({ error: "Pending password reset request not found." }, 404)
+    }
+
+    await logAudit({
+      actorUserId: actor.user.id,
+      actorRole: actor.user.role,
+      action: "employee.password_reset_request_dismissed",
+      entityType: "employee_profile",
+      entityId: updated.userId,
+      ipAddress: actor.ipAddress,
+      metadata: { requestId: updated.id },
+    })
+
+    await invalidateCacheTags("employees")
+    return c.json({ success: true })
+  }
+)
 
 employeeRoutes.get("/:id", requireAuth(), async (c) => {
   const db = requestDb(c)
@@ -957,6 +1039,17 @@ employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
   return c.json({ success: true })
 })
 
+const resetPasswordBodySchema = z
+  .object({
+    temporaryPassword: z
+      .string()
+      .trim()
+      .min(8, "Temporary password must be at least 8 characters.")
+      .max(128, "Temporary password must be at most 128 characters.")
+      .optional(),
+  })
+  .optional()
+
 employeeRoutes.post(
   "/:id/activation",
   requireRole(["super_admin"]),
@@ -965,7 +1058,22 @@ employeeRoutes.post(
       id = c.req.param("id")
     if (id === actor.user.id)
       return c.json({ error: "Use change password for your own account." }, 400)
-    const secret = createActivationSecret(),
+
+    const rawBody = await c.req.json().catch(() => undefined)
+    const parsedBody = resetPasswordBodySchema.safeParse(rawBody)
+    if (!parsedBody.success) {
+      return c.json(
+        {
+          error:
+            parsedBody.error.issues[0]?.message ??
+            "Invalid temporary password.",
+        },
+        400
+      )
+    }
+
+    const customPassword = parsedBody.data?.temporaryPassword?.trim()
+    const secret = customPassword || createActivationSecret(),
       hash = await hashPassword(secret),
       expiresAt = activationExpiry()
     await db.transaction(async (tx) => {
@@ -1006,6 +1114,19 @@ employeeRoutes.post(
           providerId: "credential",
           password: hash,
         })
+      await tx
+        .update(passwordResetRequests)
+        .set({
+          status: "completed",
+          resolvedAt: new Date(),
+          resolvedByUserId: actor.user.id,
+        })
+        .where(
+          and(
+            eq(passwordResetRequests.userId, id),
+            eq(passwordResetRequests.status, "pending")
+          )
+        )
       await tx.delete(authSessions).where(eq(authSessions.userId, id))
       await logAudit({
         actorUserId: actor.user.id,
@@ -1014,7 +1135,10 @@ employeeRoutes.post(
         entityType: "employee_profile",
         entityId: id,
         ipAddress: actor.ipAddress,
-        metadata: { expiresAt: expiresAt.toISOString() },
+        metadata: {
+          expiresAt: expiresAt.toISOString(),
+          mode: customPassword ? "custom_default" : "generated",
+        },
       })
     })
     await invalidateCacheTags("employees")

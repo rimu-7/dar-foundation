@@ -72,6 +72,14 @@ export const auth = betterAuth({
   advanced: {
     useSecureCookies: env.BETTER_AUTH_URL.startsWith("https://"),
     cookiePrefix: AUTH_COOKIE_PREFIX,
+    ...(env.COOKIE_DOMAIN
+      ? {
+          crossSubDomainCookies: {
+            enabled: true,
+            domain: env.COOKIE_DOMAIN,
+          },
+        }
+      : {}),
     ipAddress: {
       ipAddressHeaders: ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"],
     },

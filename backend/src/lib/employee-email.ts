@@ -4,7 +4,7 @@ export const CORPORATE_EMAIL_DOMAIN = "darfoundation.online"
 export const DEFAULT_EMPLOYEE_PASSWORD = "Password123"
 export const createActivationSecret = () =>
   randomBytes(24).toString("base64url")
-export const activationExpiry = () => new Date(Date.now() + 24 * 3600000)
+export const activationExpiry = () => new Date(Date.now() + 72 * 3600000)
 
 export function buildCorporateEmailBase(fullName: string): string {
   const cleaned = fullName

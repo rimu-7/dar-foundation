@@ -52,6 +52,10 @@ const envSchema = z
       .default(randomBytes(32).toString("hex")),
     BETTER_AUTH_URL: z.string().url().default("http://localhost:4000"),
     FRONTEND_URL: z.string().url().default("http://localhost:3000"),
+    COOKIE_DOMAIN: z
+      .string()
+      .optional()
+      .transform((v) => v?.trim() || undefined),
     CORS_ORIGINS: z
       .string()
       .default("http://localhost:3000,http://127.0.0.1:3000"),

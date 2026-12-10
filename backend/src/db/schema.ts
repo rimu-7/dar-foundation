@@ -831,3 +831,28 @@ export const transactionOutbox = pgTable(
   },
   (t) => [index("outbox_created_idx").on(t.createdAt)]
 )
+
+export const passwordResetRequests = pgTable(
+  "password_reset_requests",
+  {
+    id: varchar("id", { length: 36 }).primaryKey(),
+    userId: varchar("user_id", { length: 36 })
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    email: varchar("email", { length: 255 }).notNull(),
+    note: varchar("note", { length: 300 }),
+    status: varchar("status", { length: 24 }).default("pending").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedByUserId: varchar("resolved_by_user_id", { length: 36 }).references(
+      () => user.id,
+      { onDelete: "set null" }
+    ),
+  },
+  (t) => [
+    index("pwd_reset_status_requested_idx").on(t.status, t.requestedAt),
+    index("pwd_reset_user_status_idx").on(t.userId, t.status),
+  ]
+)

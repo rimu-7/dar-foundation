@@ -1,19 +1,29 @@
+import { randomUUID } from "node:crypto"
 import { isBrowserRequest } from "../lib/auth-response.js"
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { Hono } from "hono"
 import { z } from "zod"
-import { db, user } from "../db/index.js"
+import {
+  db,
+  employeeProfiles,
+  notifications,
+  passwordResetRequests,
+  user,
+} from "../db/index.js"
 import { logAudit } from "../lib/audit.js"
 import { auth } from "../lib/auth.js"
 import { invalidateCacheTags } from "../lib/cache.js"
 import { DEFAULT_EMPLOYEE_PASSWORD } from "../lib/employee-email.js"
-import { type AppBindings, requireAuth } from "../middleware/auth.js"
+import {
+  type AppBindings,
+  extractClientIp,
+  requireAuth,
+} from "../middleware/auth.js"
+import { rateLimit } from "../middleware/rate-limit.js"
 
-const initialPasswordChangeSchema = z
+const passwordChangeSchema = z
   .object({
-    currentPassword: z
-      .string()
-      .min(1, "Enter your current temporary password."),
+    currentPassword: z.string().min(1, "Enter your current password."),
     newPassword: z
       .string()
       .min(8, "New password must be at least 8 characters.")
@@ -30,7 +40,131 @@ const initialPasswordChangeSchema = z
     path: ["confirmPassword"],
   })
 
+const forgotPasswordRequestSchema = z.object({
+  email: z.string().trim().email("Enter a valid organization email address."),
+  note: z
+    .string()
+    .trim()
+    .max(300, "Note must be 300 characters or fewer.")
+    .optional(),
+})
+
 export const authAccountRoutes = new Hono<AppBindings>()
+
+authAccountRoutes.post(
+  "/forgot-password-request",
+  rateLimit({
+    keyPrefix: "forgot-password",
+    identity: "ip",
+    windowSeconds: 600,
+    maxRequests: 5,
+  }),
+  async (c) => {
+    const body = await c.req.json().catch(() => null)
+    const parsed = forgotPasswordRequestSchema.safeParse(body)
+    if (!parsed.success) {
+      return c.json(
+        {
+          success: false,
+          error:
+            parsed.error.issues[0]?.message ??
+            "Enter a valid organization email address.",
+        },
+        400
+      )
+    }
+
+    const email = parsed.data.email.toLowerCase()
+    const note = parsed.data.note?.trim() || null
+    const ipAddress = extractClientIp(c)
+
+    const [target] = await db
+      .select({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        banned: user.banned,
+        isActive: employeeProfiles.isActive,
+      })
+      .from(user)
+      .leftJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
+      .where(eq(user.email, email))
+      .limit(1)
+
+    if (
+      target &&
+      !target.banned &&
+      target.isActive !== false &&
+      target.role !== "super_admin"
+    ) {
+      await db.transaction(async (tx) => {
+        const [existingPending] = await tx
+          .select({ id: passwordResetRequests.id })
+          .from(passwordResetRequests)
+          .where(
+            and(
+              eq(passwordResetRequests.userId, target.id),
+              eq(passwordResetRequests.status, "pending")
+            )
+          )
+          .limit(1)
+
+        if (existingPending) {
+          await tx
+            .update(passwordResetRequests)
+            .set({ note, requestedAt: new Date() })
+            .where(eq(passwordResetRequests.id, existingPending.id))
+        } else {
+          await tx.insert(passwordResetRequests).values({
+            id: randomUUID(),
+            userId: target.id,
+            email: target.email,
+            note,
+            status: "pending",
+          })
+        }
+
+        const admins = await tx
+          .select({ id: user.id })
+          .from(user)
+          .where(and(eq(user.role, "super_admin"), eq(user.banned, false)))
+
+        if (admins.length > 0) {
+          await tx.insert(notifications).values(
+            admins.map((adminUser) => ({
+              id: randomUUID(),
+              recipientUserId: adminUser.id,
+              title: "Password reset requested",
+              message: `${target.name} (${target.email}) requested a password reset.${note ? ` Note: ${note}` : ""}`,
+              type: "warning",
+              href: "/employees",
+              isRead: false,
+            }))
+          )
+        }
+
+        await logAudit({
+          actorUserId: target.id,
+          actorRole: target.role,
+          action: "user.password_reset_requested",
+          entityType: "user",
+          entityId: target.id,
+          metadata: { hasNote: Boolean(note) },
+          ipAddress,
+        })
+      })
+
+      await invalidateCacheTags("notifications", "employees")
+    }
+
+    return c.json({
+      success: true,
+      message:
+        "If an active staff account matches that email, your password reset request has been sent to the Super Administrator.",
+    })
+  }
+)
 
 authAccountRoutes.post(
   "/change-password",
@@ -38,7 +172,7 @@ authAccountRoutes.post(
   async (c) => {
     const session = c.get("sessionContext")!
     const body = await c.req.json().catch(() => null)
-    const parsed = initialPasswordChangeSchema.safeParse(body)
+    const parsed = passwordChangeSchema.safeParse(body)
     if (!parsed.success) {
       return c.json(
         {
@@ -53,7 +187,7 @@ authAccountRoutes.post(
       return c.json(
         {
           success: false,
-          error: "New password must differ from your temporary password.",
+          error: "New password must differ from your current password.",
         },
         400
       )
@@ -96,6 +230,7 @@ authAccountRoutes.post(
       )
     }
 
+    const wasForced = session.user.mustChangePassword
     await db.transaction(async (tx) => {
       await tx
         .update(user)
@@ -105,7 +240,9 @@ authAccountRoutes.post(
       await logAudit({
         actorUserId: session.user.id,
         actorRole: session.user.role,
-        action: "user.password_changed_first_login",
+        action: wasForced
+          ? "user.password_changed_first_login"
+          : "user.password_changed",
         entityType: "user",
         entityId: session.user.id,
         ipAddress: session.ipAddress,

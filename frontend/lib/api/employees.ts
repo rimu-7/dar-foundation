@@ -1,5 +1,6 @@
 import type { ActionResult } from "@/lib/types/action-result"
 import { z } from "zod"
+import { apiRequest } from "./client"
 import { mutate } from "./mutate"
 
 const optionalPhotoUrlSchema = z
@@ -161,14 +162,51 @@ export async function updateDepartment(
   )
 }
 
+export interface PasswordResetRequestItem {
+  id: string
+  userId: string
+  email: string
+  note: string | null
+  status: string
+  requestedAt: string
+  name: string
+  role: string
+  image: string | null
+  employeeCode: string | null
+  jobTitle: string | null
+  departmentName: string | null
+}
+
+export async function fetchPasswordResetRequests(): Promise<
+  PasswordResetRequestItem[]
+> {
+  const res = await apiRequest<{
+    success: boolean
+    data: PasswordResetRequestItem[]
+  }>("/employees/password-reset-requests")
+  return res.data ?? []
+}
+
+export async function dismissPasswordResetRequest(
+  requestId: string
+): Promise<ActionResult> {
+  return mutate(
+    `/employees/password-reset-requests/${encodeURIComponent(requestId)}/dismiss`,
+    "POST",
+    {}
+  )
+}
+
 export async function reissueEmployeeActivation(
-  profileId: string
+  profileId: string,
+  temporaryPassword?: string
 ): Promise<
   ActionResult<{ temporaryPassword: string; activationExpiresAt: string }>
 > {
+  const trimmed = temporaryPassword?.trim()
   return mutate(
     `/employees/${encodeURIComponent(profileId)}/activation`,
     "POST",
-    {}
+    trimmed ? { temporaryPassword: trimmed } : {}
   )
 }
