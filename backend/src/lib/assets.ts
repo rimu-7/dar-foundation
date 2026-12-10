@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createId } from "./id.js"
 import { and, eq, gte, inArray, sql } from "drizzle-orm"
 import { HTTPException } from "hono/http-exception"
 import {
@@ -17,7 +17,7 @@ export async function reserveUpload(
   purpose: "employee-photo" | "field-proof",
   bytes: number
 ) {
-  const key = `reservation:${randomUUID()}`
+  const key = `reservation:${createId()}`
   await db.transaction(async (tx) => {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${"uploads:" + actorId},0))`
@@ -96,9 +96,9 @@ export async function claimProfileAsset(
       .returning({ key: uploadedAssets.key })
     if (old)
       await tx.insert(backgroundJobs).values({
-        id: randomUUID(),
+        id: createId(),
         kind: "asset_cleanup",
-        dedupeKey: `asset-delete:${old.key}:${randomUUID()}`,
+        dedupeKey: `asset-delete:${old.key}:${createId()}`,
         payload: { key: old.key },
       })
   }
@@ -151,9 +151,9 @@ export async function maintainAssets() {
         .where(inArray(uploadedAssets.key, keys))
       await tx.insert(backgroundJobs).values(
         keys.map((key) => ({
-          id: randomUUID(),
+          id: createId(),
           kind: "asset_cleanup",
-          dedupeKey: `asset-expiry:${key}:${randomUUID()}`,
+          dedupeKey: `asset-expiry:${key}:${createId()}`,
           payload: { key },
         }))
       )

@@ -1,5 +1,5 @@
 import { transactionContext } from "./transaction-context.js"
-import { randomUUID } from "node:crypto"
+import { createId } from "./id.js"
 import { and, eq, inArray, sql } from "drizzle-orm"
 import { db, backgroundJobs } from "../db/index.js"
 
@@ -38,7 +38,7 @@ export async function enqueueJob(input: {
     const { once, ...values } = input
     const [created] = await tx
       .insert(backgroundJobs)
-      .values({ id: randomUUID(), ...values })
+      .values({ id: createId(), ...values })
       .returning()
     return created!
   })
@@ -84,7 +84,7 @@ export async function claimJob(kind?: JobKind): Promise<Job | null> {
           status: "running",
           attempts: candidate.attempts + 1,
           leaseUntil: sql`now() + interval '60 seconds'`,
-          leaseToken: randomUUID(),
+          leaseToken: createId(),
           lastError: null,
         })
         .where(eq(backgroundJobs.id, candidate.id))
@@ -174,9 +174,9 @@ export async function enqueueEmployeeGrade(
   if (!tx)
     throw new Error("Grade events must commit with their source mutation")
   await tx.insert(backgroundJobs).values({
-    id: randomUUID(),
+    id: createId(),
     kind: "grade_employee",
-    dedupeKey: `grade-event:${randomUUID()}`,
+    dedupeKey: `grade-event:${createId()}`,
     payload: { employeeId, evaluationDate },
   })
 }

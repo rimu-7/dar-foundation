@@ -1,5 +1,5 @@
 import "dotenv/config"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { hashPassword } from "better-auth/crypto"
 import { eq } from "drizzle-orm"
 import {
@@ -47,7 +47,7 @@ async function upsertStaffAccount(input: {
   if (existing[0]) return existing[0].id
   const passwordHash = await hashPassword(input.password)
 
-  const staffId = input.id ?? randomUUID()
+  const staffId = input.id ?? createId()
   await db.insert(user).values({
     id: staffId,
     name: input.name,
@@ -58,7 +58,7 @@ async function upsertStaffAccount(input: {
     banned: false,
   })
   await db.insert(account).values({
-    id: randomUUID(),
+    id: createId(),
     accountId: staffId,
     providerId: "credential",
     userId: staffId,

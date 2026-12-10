@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { isBrowserRequest } from "../lib/auth-response.js"
 import { and, eq } from "drizzle-orm"
 import { Hono } from "hono"
@@ -117,7 +117,7 @@ authAccountRoutes.post(
             .where(eq(passwordResetRequests.id, existingPending.id))
         } else {
           await tx.insert(passwordResetRequests).values({
-            id: randomUUID(),
+            id: createId(),
             userId: target.id,
             email: target.email,
             note,
@@ -133,7 +133,7 @@ authAccountRoutes.post(
         if (admins.length > 0) {
           await tx.insert(notifications).values(
             admins.map((adminUser) => ({
-              id: randomUUID(),
+              id: createId(),
               recipientUserId: adminUser.id,
               title: "Password reset requested",
               message: `${target.name} (${target.email}) requested a password reset.${note ? ` Note: ${note}` : ""}`,

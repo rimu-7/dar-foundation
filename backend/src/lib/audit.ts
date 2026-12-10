@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createId } from "./id.js"
 import { auditLogs, db, transactionOutbox } from "../db/index.js"
 import { transactionContext } from "./transaction-context.js"
 import type { CacheTag } from "./cache.js"
@@ -52,7 +52,7 @@ export async function logAudit(entry: AuditEntryInput): Promise<void> {
     tx: Parameters<Parameters<typeof db.transaction>[0]>[0]
   ) => {
     await tx.insert(auditLogs).values({
-      id: randomUUID(),
+      id: createId(),
       ...entry,
       metadata: entry.metadata ?? null,
       ipAddress: entry.ipAddress ?? null,

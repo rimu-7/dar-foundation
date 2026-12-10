@@ -4,7 +4,7 @@ import { loadEmployeeSnapshots } from "../lib/employee-history.js"
 import { calendarDate } from "../lib/validation.js"
 import { requestDb } from "../middleware/idempotency.js"
 import { enqueueJob, publicJob } from "../lib/jobs.js"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { and, inArray, eq, gte, lte, ne } from "drizzle-orm"
 import { Hono } from "hono"
 import { z } from "zod"
@@ -421,7 +421,7 @@ gradingRoutes.post(
         .limit(1),
     ])
 
-    const gradeId = existingGradeRows[0]?.id ?? randomUUID()
+    const gradeId = existingGradeRows[0]?.id ?? createId()
     const dailyReportId = matchingReportRows[0]?.id ?? null
 
     await db.transaction(async (tx) => {
@@ -487,7 +487,7 @@ gradingRoutes.post(
       }
 
       await tx.insert(notifications).values({
-        id: randomUUID(),
+        id: createId(),
         recipientUserId: target.id,
         title: `Performance Grade Posted (${letterGrade})`,
         message: `Your evaluation for ${parsed.data.evaluationDate} scored ${totalScore}/100 (${letterGrade}).`,

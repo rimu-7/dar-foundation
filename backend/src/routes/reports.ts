@@ -2,7 +2,7 @@ import { calendarDate } from "../lib/validation.js"
 import { HTTPException } from "hono/http-exception"
 import { assertStaff } from "../lib/locations.js"
 import { dailyDirectory } from "../lib/daily-directory.js"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { and, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import { Hono } from "hono"
@@ -408,7 +408,7 @@ reportRoutes.post("/daily/morning", requireStaff(), async (c) => {
     )
   }
 
-  const reportId = existing?.id ?? randomUUID()
+  const reportId = existing?.id ?? createId()
   const autoLocation = formatCheckInLocationLabel({
     lat: attendance.checkInLat,
     lng: attendance.checkInLng,
@@ -582,7 +582,7 @@ reportRoutes.post("/daily/evening", requireStaff(), async (c) => {
     )
   }
 
-  const reportId = existing?.id ?? randomUUID()
+  const reportId = existing?.id ?? createId()
 
   const saved = await db.transaction(async (tx) => {
     await assertStaff(tx, session.user.id)
@@ -644,7 +644,7 @@ reportRoutes.post("/daily/evening", requireStaff(), async (c) => {
     await enqueueEmployeeGrade(session.profile!.id, reportDate)
     if (session.profile!.supervisorId)
       await tx.insert(notifications).values({
-        id: randomUUID(),
+        id: createId(),
         recipientUserId: session.profile!.supervisorId,
         title: `Evening Report Submitted (${session.profile!.employeeCode})`,
         message: `${session.user.name} submitted their Evening Completion Report for ${reportDate}.`,

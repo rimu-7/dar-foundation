@@ -36,6 +36,7 @@ import {
   RefreshCw,
   ShieldCheck,
 } from "lucide-react"
+import { customAlphabet } from "nanoid"
 import * as React from "react"
 
 export interface ResetPasswordTarget {
@@ -45,15 +46,13 @@ export interface ResetPasswordTarget {
   employeeCode?: string | null
 }
 
+const randomTempBody = customAlphabet(
+  "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789",
+  10
+)
+
 function generateReadableTempPassword(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
-  const values = new Uint32Array(10)
-  crypto.getRandomValues(values)
-  let body = ""
-  for (let i = 0; i < values.length; i++) {
-    body += chars[values[i]! % chars.length]
-  }
-  return `Dar@${body}`
+  return `Dar@${randomTempBody()}`
 }
 
 export function ResetPasswordDialog({

@@ -1,5 +1,5 @@
 import { transactionContext } from "./transaction-context.js"
-import { randomUUID } from "node:crypto"
+import { createId } from "./id.js"
 import { and, eq, gt, gte, inArray, lte, sql } from "drizzle-orm"
 import {
   transactionOutbox,
@@ -165,7 +165,7 @@ async function gradePage(
         requiredDailyMinutes: snapshot.requiredDailyMinutes,
       })
       values.push({
-        id: grade?.id ?? randomUUID(),
+        id: grade?.id ?? createId(),
         employeeId: id,
         evaluatorId: snapshot.supervisorId ?? admins[0]?.id ?? id,
         dailyReportId: report?.id ?? null,

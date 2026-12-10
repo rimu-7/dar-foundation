@@ -1,7 +1,7 @@
 import { taskRecipients } from "../lib/task-directory.js"
 import { calendarDate } from "../lib/validation.js"
 import { requestDb } from "../middleware/idempotency.js"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { sql, and, desc, eq, inArray, or, ilike } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import { Hono } from "hono"
@@ -506,7 +506,7 @@ taskRoutes.post("/", requireRole(["super_admin", "supervisor"]), async (c) => {
   const createdIds: string[] = []
   await db.transaction(async (tx) => {
     const rowsToInsert = targetRows.map((recip) => {
-      const id = randomUUID()
+      const id = createId()
       createdIds.push(id)
       return {
         id,
@@ -554,7 +554,7 @@ taskRoutes.post("/", requireRole(["super_admin", "supervisor"]), async (c) => {
 
     await tx.insert(notifications).values(
       targetRows.map((recip) => ({
-        id: randomUUID(),
+        id: createId(),
         recipientUserId: recip.id,
         title: `New Official Task${priorityLabel}`,
         message: `${session.user.name} assigned "${parsed.data.title}"${parsed.data.dueDate ? ` (Due ${parsed.data.dueDate})` : ""}.`,
@@ -569,7 +569,7 @@ taskRoutes.post("/", requireRole(["super_admin", "supervisor"]), async (c) => {
       actorRole: senderRole,
       action: validatedParentId ? "task.delegated" : "task.dispatched",
       entityType: "task_assignment",
-      entityId: createdIds[0] ?? randomUUID(),
+      entityId: createdIds[0] ?? createId(),
       metadata: {
         title: parsed.data.title,
         priority: parsed.data.priority,
@@ -659,7 +659,7 @@ taskRoutes.patch("/:id/status", requireStaff(), async (c) => {
       isRecipient
     ) {
       await tx.insert(notifications).values({
-        id: randomUUID(),
+        id: createId(),
         recipientUserId: existing.senderId,
         title: "Task Completed",
         message: `${session.user.name} completed "${existing.title}".`,
@@ -736,7 +736,7 @@ taskRoutes.post(
 
     await db.transaction(async (tx) => {
       await tx.insert(notifications).values({
-        id: randomUUID(),
+        id: createId(),
         recipientUserId: existing.recipientId,
         title: "Task Reminder Nudge",
         message: `${session.user.name} sent a reminder on "${existing.title}"${existing.dueDate ? ` (Due ${existing.dueDate})` : ""}.`,

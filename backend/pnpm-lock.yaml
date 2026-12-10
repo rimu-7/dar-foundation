@@ -33,6 +33,9 @@ importers:
       ioredis:
         specifier: ^5.6.0
         version: 5.11.1
+      nanoid:
+        specifier: ^6.0.2
+        version: 6.0.2
       postgres:
         specifier: ^3.4.5
         version: 3.4.10
@@ -1088,6 +1091,11 @@ packages:
   multipasta@0.2.9:
     resolution: {integrity: sha512-kAovZHgxryqb0xTFz7OTCPxbas8UBTTwCDhfrlaNecp1/z6xcMfp5PVhDxsW7jONHyDF10/ccp30MxA2+66GJw==}
 
+  nanoid@6.0.2:
+    resolution: {integrity: sha512-hIvVOb9Qr1p/9CNNLOe0OlWvgx/ziTsVwKN/GDSsuArN2K0wDiafP3s0SWmsm7o2BdnyS8Z9Z64NFBUbn6ziBg==}
+    engines: {node: ^22 || ^24 || >=26}
+    hasBin: true
+
   nanostores@1.5.5:
     resolution: {integrity: sha512-FixtE239Gl6Gz0ZGCK0WzvNwObNCIwVT+L7zQcf1QgcA6AzBxblzqe9OT88qiucNkhsjSOqiogSaF5jVbJiqSA==}
     engines: {node: ^20.0.0 || >=22.0.0}
@@ -1842,6 +1850,8 @@ snapshots:
       msgpackr-extract: 3.0.7
 
   multipasta@0.2.9: {}
+
+  nanoid@6.0.2: {}
 
   nanostores@1.5.5: {}
 

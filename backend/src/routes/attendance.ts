@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { isNull, and, desc, eq, ilike, or, type SQL, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import { Hono } from "hono"
@@ -437,7 +437,7 @@ attendanceRoutes.post("/check-in", requireStaff(), async (c) => {
       : null
 
   const { status, lateMinutes } = computeLateStatus(now, shiftConfig)
-  const recordId = randomUUID()
+  const recordId = createId()
 
   try {
     await db.transaction(async (tx) => {

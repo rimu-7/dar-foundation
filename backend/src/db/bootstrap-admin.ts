@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { hashPassword } from "better-auth/crypto"
 import { eq, or, sql } from "drizzle-orm"
 import {
@@ -44,8 +44,8 @@ try {
         .where(or(eq(user.role, "super_admin"), eq(user.role, "admin")))
         .limit(1)
       if (admins.length) return
-      const departmentId = randomUUID()
-      const userId = randomUUID()
+      const departmentId = createId()
+      const userId = createId()
       await tx.insert(departments).values({
         id: departmentId,
         name: "Administration",
@@ -62,7 +62,7 @@ try {
         banned: false,
       })
       await tx.insert(account).values({
-        id: randomUUID(),
+        id: createId(),
         userId,
         accountId: userId,
         providerId: "credential",

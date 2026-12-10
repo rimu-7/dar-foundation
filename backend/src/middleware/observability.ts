@@ -1,8 +1,9 @@
-import { randomUUID, timingSafeEqual } from "node:crypto"
+import { timingSafeEqual } from "node:crypto"
 import type { MiddlewareHandler, Handler } from "hono"
 import { sql } from "drizzle-orm"
 import { db } from "../db/index.js"
 import { env } from "../lib/env.js"
+import { createId } from "../lib/id.js"
 import type { AppBindings } from "./auth.js"
 
 const buckets = [0.01, 0.05, 0.1, 0.5, 1, 5]
@@ -24,7 +25,7 @@ export const observability: MiddlewareHandler<AppBindings> = async (
   c,
   next
 ) => {
-  const requestId = randomUUID()
+  const requestId = createId()
   c.header("X-Request-ID", requestId)
   const start = performance.now()
   await next()

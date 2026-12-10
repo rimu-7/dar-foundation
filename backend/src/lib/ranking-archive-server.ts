@@ -1,7 +1,7 @@
 import { assertJobLease } from "./job-context.js"
 import { transactionContext } from "./transaction-context.js"
 import { logAudit } from "./audit.js"
-import { randomUUID } from "node:crypto"
+import { createId } from "./id.js"
 import { and, desc, eq, gt, gte, inArray, lte, ne, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import {
@@ -327,7 +327,7 @@ export async function saveMonthlyRankingArchiveSnapshot(input: {
               totalRankedStaff: existing.totalRankedStaff,
               winnerName: existing.winnerName,
             }
-          const archiveId = existing?.id ?? randomUUID(),
+          const archiveId = existing?.id ?? createId(),
             [periodYear, periodMonth] = periodKey.split("-").map(Number)
           if (!existing)
             await tx.insert(monthlyRankingArchives).values({
@@ -379,7 +379,7 @@ export async function saveMonthlyRankingArchiveSnapshot(input: {
                   attendance = att.get(id),
                   person = grade ?? attendance!
                 return {
-                  id: randomUUID(),
+                  id: createId(),
                   archiveId,
                   periodKey,
                   rankPosition: 0,

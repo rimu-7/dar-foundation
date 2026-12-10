@@ -5,7 +5,7 @@ if (
   throw new Error("Demo seeding is disabled in production.")
 }
 import "dotenv/config"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { hashPassword } from "better-auth/crypto"
 import { eq } from "drizzle-orm"
 import {
@@ -461,7 +461,7 @@ async function upsertDemoStaff(
     banReason: active ? null : "Contract completed",
   })
   await db.insert(account).values({
-    id: randomUUID(),
+    id: createId(),
     accountId: staff.id,
     providerId: "credential",
     userId: staff.id,
@@ -1127,7 +1127,7 @@ async function seedDemo() {
 
   await db.insert(auditLogs).values([
     {
-      id: randomUUID(),
+      id: createId(),
       actorUserId: "dcf-0001",
       actorRole: "super_admin",
       action: "department.created",
@@ -1137,7 +1137,7 @@ async function seedDemo() {
       ipAddress: "127.0.0.1",
     },
     {
-      id: randomUUID(),
+      id: createId(),
       actorUserId: "dcf-0001",
       actorRole: "super_admin",
       action: "shift.updated",
@@ -1147,7 +1147,7 @@ async function seedDemo() {
       ipAddress: "127.0.0.1",
     },
     {
-      id: randomUUID(),
+      id: createId(),
       actorUserId: "dcf-0002",
       actorRole: "supervisor",
       action: "grade.manualOverride",
@@ -1157,7 +1157,7 @@ async function seedDemo() {
       ipAddress: "127.0.0.1",
     },
     {
-      id: randomUUID(),
+      id: createId(),
       actorUserId: "dcf-0001",
       actorRole: "super_admin",
       action: "task.dispatched",
@@ -1167,7 +1167,7 @@ async function seedDemo() {
       ipAddress: "127.0.0.1",
     },
     {
-      id: randomUUID(),
+      id: createId(),
       actorUserId: "dcf-0013",
       actorRole: "supervisor",
       action: "leave.approved",
@@ -1177,7 +1177,7 @@ async function seedDemo() {
       ipAddress: "127.0.0.1",
     },
     {
-      id: randomUUID(),
+      id: createId(),
       actorUserId: "dcf-0001",
       actorRole: "super_admin",
       action: "employee.demo_seed",

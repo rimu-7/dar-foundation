@@ -1,6 +1,6 @@
 import { lockEmployeeManagement } from "../lib/employee-policy.js"
 import { HTTPException } from "hono/http-exception"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import { z } from "zod"
@@ -131,7 +131,7 @@ async function handleSaveShift(
     }
   }
 
-  const shiftId = parsed.data.id || randomUUID()
+  const shiftId = parsed.data.id || createId()
 
   try {
     await db.transaction(async (tx) => {

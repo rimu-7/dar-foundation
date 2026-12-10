@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createId } from "./id.js"
 import sharp from "sharp"
 import { UTApi } from "uploadthing/server"
 import { env } from "./env.js"
@@ -84,7 +84,7 @@ async function uploadOptimizedWebp(
   compressedBytes: number
 }> {
   const safeSlug = sanitizeFileSlug(filenameSlug)
-  const fileName = `${safeSlug}-${randomUUID().slice(0, 8)}.webp`
+  const fileName = `${safeSlug}-${createId().slice(0, 8)}.webp`
   const webpFile = new File([new Uint8Array(optimizedBuffer)], fileName, {
     type: "image/webp",
   })

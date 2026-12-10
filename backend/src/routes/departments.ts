@@ -3,7 +3,7 @@ import { HTTPException } from "hono/http-exception"
 import { requestDb } from "../middleware/idempotency.js"
 import { and, desc, eq, sql } from "drizzle-orm"
 import { Hono } from "hono"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { z } from "zod"
 import { db, departments, employeeProfiles } from "../db/index.js"
 import { logAudit } from "../lib/audit.js"
@@ -99,7 +99,7 @@ departmentRoutes.post("/", requireRole(["super_admin"]), async (c) => {
     )
   }
 
-  const id = randomUUID()
+  const id = createId()
   try {
     await db.transaction(async (tx) => {
       await lockEmployeeManagement(tx, session.user.id)

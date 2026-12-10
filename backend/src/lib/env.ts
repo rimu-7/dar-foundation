@@ -1,6 +1,6 @@
 import "dotenv/config"
-import { randomBytes } from "node:crypto"
 import { z } from "zod"
+import { createSecretHex } from "./id.js"
 
 const envSchema = z
   .object({
@@ -49,7 +49,7 @@ const envSchema = z
     BETTER_AUTH_SECRET: z
       .string()
       .min(16, "BETTER_AUTH_SECRET must be at least 16 characters")
-      .default(randomBytes(32).toString("hex")),
+      .default(createSecretHex()),
     BETTER_AUTH_URL: z.string().url().default("http://localhost:4000"),
     FRONTEND_URL: z.string().url().default("http://localhost:3000"),
     COOKIE_DOMAIN: z

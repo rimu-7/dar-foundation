@@ -9,7 +9,7 @@ import {
   stopEmployeeLocations,
 } from "../lib/locations.js"
 import { requestDb } from "../middleware/idempotency.js"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { hashPassword } from "better-auth/crypto"
 import { and, desc, eq, ilike, isNull, or, type SQL, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
@@ -734,7 +734,7 @@ employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
 
   const expiresAt = activationExpiry()
   const passwordHash = await hashPassword(effectivePassword)
-  const employeeId = randomUUID()
+  const employeeId = createId()
   const hireDate = parsed.data.hireDate ?? getEatDateString()
 
   const employeeCode = await db.transaction(async (tx) => {
@@ -758,7 +758,7 @@ employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
     })
 
     await tx.insert(account).values({
-      id: randomUUID(),
+      id: createId(),
       accountId: employeeId,
       providerId: "credential",
       userId: employeeId,
@@ -1108,7 +1108,7 @@ employeeRoutes.post(
         .returning({ id: account.id })
       if (!existing.length)
         await tx.insert(account).values({
-          id: randomUUID(),
+          id: createId(),
           userId: id,
           accountId: id,
           providerId: "credential",

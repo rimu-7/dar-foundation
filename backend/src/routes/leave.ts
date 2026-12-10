@@ -1,6 +1,6 @@
 import { calendarDate } from "../lib/validation.js"
 import { requestDb } from "../middleware/idempotency.js"
-import { randomUUID } from "node:crypto"
+import { createId } from "../lib/id.js"
 import { and, desc, eq, sql, or, ilike, ne } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import { Hono } from "hono"
@@ -278,7 +278,7 @@ leaveRoutes.post("/", requireStaff(), async (c) => {
     )
   }
 
-  const requestId = randomUUID()
+  const requestId = createId()
   const supervisorId = session.profile.supervisorId ?? null
 
   await db.transaction(async (tx) => {
@@ -307,7 +307,7 @@ leaveRoutes.post("/", requireStaff(), async (c) => {
 
     if (notifyUserId && notifyUserId !== session.user.id) {
       await tx.insert(notifications).values({
-        id: randomUUID(),
+        id: createId(),
         recipientUserId: notifyUserId,
         title: "New Leave / Excuse Request",
         message: `${session.user.name} requested ${totalDays} day(s) (${parsed.data.startDate} to ${parsed.data.endDate}).`,
@@ -424,7 +424,7 @@ leaveRoutes.patch(
 
       if (existing.employeeId !== session.user.id) {
         await tx.insert(notifications).values({
-          id: randomUUID(),
+          id: createId(),
           recipientUserId: existing.employeeId,
           title: `Leave Request ${parsed.data.decision === "approved" ? "Approved" : "Declined"}`,
           message: `${session.user.name} ${parsed.data.decision} your request for ${existing.startDate} to ${existing.endDate}.`,
