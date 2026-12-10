@@ -75,10 +75,17 @@ for (const purpose of ["employee-photo", "field-proof"] as const) {
             .where(eq(uploadedAssets.key, reservation))
             .catch(() => {})
         if (error instanceof HTTPException) throw error
-        console.error(
-          "[uploads] Image upload failed",
-          error instanceof Error ? error.message : "Unknown error"
-        )
+        const message = error instanceof Error ? error.message : "Unknown error"
+        console.error("[uploads] Image upload failed", message)
+        if (message.includes("UploadThing credentials are missing")) {
+          return c.json(
+            {
+              error:
+                "Image storage is not configured on the server (set UPLOADTHING_TOKEN in backend .env).",
+            },
+            503
+          )
+        }
         return c.json(
           {
             error:

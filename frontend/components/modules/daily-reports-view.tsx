@@ -98,6 +98,7 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
+import { generateUuid } from "@/lib/utils"
 import * as React from "react"
 
 type ReportStatusKey =
@@ -615,7 +616,7 @@ export function DailyReportsView({
   function handleMorningSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     submitReport({
-      id: crypto.randomUUID(),
+      id: generateUuid(),
       kind: "morning",
       queuedAt: new Date().toISOString(),
       payload: {
@@ -628,7 +629,7 @@ export function DailyReportsView({
   function handleEveningSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     submitReport({
-      id: crypto.randomUUID(),
+      id: generateUuid(),
       kind: "evening",
       queuedAt: new Date().toISOString(),
       payload: {

@@ -1,4 +1,5 @@
 import type { ActionResult } from "@/lib/types/action-result"
+import { generateUuid } from "@/lib/utils"
 import type { PortalSession } from "../types/session"
 import { ApiError, apiRequest } from "./client"
 import { trackJob } from "./job-registry"
@@ -22,7 +23,7 @@ export async function mutate<T = undefined>(
         ["/employees", "/departments", "/leave", "/tasks", "/grading"].includes(
           path
         )
-          ? { "Idempotency-Key": crypto.randomUUID() }
+          ? { "Idempotency-Key": generateUuid() }
           : undefined,
     }
     let result: ActionResult<T>
