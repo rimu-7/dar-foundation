@@ -169,6 +169,13 @@ authAccountRoutes.post(
 authAccountRoutes.post(
   "/change-password",
   requireAuth({ allowPasswordChange: true }),
+  rateLimit({
+    keyPrefix: "change-password",
+    identity: "user",
+    windowSeconds: 900,
+    maxRequests: 10,
+    failClosed: true,
+  }),
   async (c) => {
     const session = c.get("sessionContext")!
     const body = await c.req.json().catch(() => null)

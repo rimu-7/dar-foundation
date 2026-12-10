@@ -119,37 +119,34 @@ const envSchema = z
 export const env = envSchema.parse(process.env)
 
 export const allowedCorsOrigins = Array.from(
-  new Set([
-    env.FRONTEND_URL,
-    env.BETTER_AUTH_URL,
-    ...env.CORS_ORIGINS.split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
-  ])
+  new Set(
+    [
+      env.FRONTEND_URL,
+      env.BETTER_AUTH_URL,
+      ...env.CORS_ORIGINS.split(",").map((s) => s.trim()),
+    ]
+      .filter(Boolean)
+      .map((s) => s.replace(/\/+$/, ""))
+  )
 )
 
 /**
- * Checks whether an HTTP `Origin` matches an allowed origin entry,
- * supporting wildcard prefixes like `https://*.requestly.io` or `chrome-extension://*`.
+ * Checks whether an HTTP `Origin` strictly matches a configured allowed origin.
+ * Never allows wildcards in production or hardcoded tunnel domains.
  */
 export function isOriginAllowed(origin: string): boolean {
-  if (
-    env.DEPLOYMENT_MODE !== "production" &&
-    (origin.endsWith(".trycloudflare.com") ||
-      origin === "https://attendance.darfoundation.online")
-  ) {
-    return true
-  }
+  const normalized = origin.trim().replace(/\/+$/, "")
+  if (!normalized) return false
 
   for (const pattern of allowedCorsOrigins) {
-    if (pattern === "*" || pattern === origin) {
+    if (pattern === normalized) {
       return true
     }
-    if (pattern.includes("*")) {
+    if (env.DEPLOYMENT_MODE !== "production" && pattern.includes("*")) {
       const escaped = pattern
         .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
         .replace(/\*/g, "[^/]*")
-      if (new RegExp(`^${escaped}$`).test(origin)) {
+      if (new RegExp(`^${escaped}$`).test(normalized)) {
         return true
       }
     }

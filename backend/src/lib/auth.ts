@@ -15,15 +15,7 @@ export const auth = betterAuth({
   appName: "Dar Charity Foundation",
   baseURL: env.BETTER_AUTH_URL,
   secret: env.BETTER_AUTH_SECRET,
-  trustedOrigins: [
-    ...allowedCorsOrigins,
-    ...(env.DEPLOYMENT_MODE === "local"
-      ? [
-          "https://*.trycloudflare.com",
-          "https://attendance.darfoundation.online",
-        ]
-      : []),
-  ],
+  trustedOrigins: [...allowedCorsOrigins],
   database: drizzleAdapter(db, {
     provider: "pg",
     transaction: true,

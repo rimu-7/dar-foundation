@@ -14,7 +14,7 @@ import {
   getCacheTelemetrySnapshot,
   runWithCacheTelemetry,
 } from "./lib/cache.js"
-import { allowedCorsOrigins, env, isOriginAllowed } from "./lib/env.js"
+import { env, isOriginAllowed } from "./lib/env.js"
 import { getRedis } from "./lib/redis.js"
 import { getEatDateString } from "./lib/timezone.js"
 import {
@@ -49,7 +49,11 @@ export const app = new Hono<AppBindings>()
 app.use(
   "*",
   secureHeaders({
-    crossOriginResourcePolicy: "cross-origin",
+    crossOriginResourcePolicy: "same-site",
+    xFrameOptions: "DENY",
+    xContentTypeOptions: "nosniff",
+    referrerPolicy: "no-referrer",
+    xPermittedCrossDomainPolicies: "none",
     strictTransportSecurity: env.BETTER_AUTH_URL.startsWith("https://"),
   })
 )
@@ -63,12 +67,6 @@ app.use("*", (c, next) =>
 )
 app.use("*", compress())
 app.use("*", async (c, next) => {
-  if (
-    c.req.method === "OPTIONS" &&
-    c.req.header("Access-Control-Request-Private-Network") === "true"
-  ) {
-    c.header("Access-Control-Allow-Private-Network", "true")
-  }
   await runWithCacheTelemetry(async () => {
     await next()
     const telemetry = getCacheTelemetrySnapshot()
@@ -82,12 +80,19 @@ app.use(
   "*",
   cors({
     origin: (origin) => {
-      if (!origin) return allowedCorsOrigins[0] ?? "http://localhost:3000"
+      if (!origin) return ""
       if (isOriginAllowed(origin)) return origin
       console.warn(`[cors] Blocked origin: ${origin}`)
       return ""
     },
     allowMethods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowHeaders: [
+      "Content-Type",
+      "Accept",
+      "Authorization",
+      "Idempotency-Key",
+      "X-Requested-With",
+    ],
     exposeHeaders: [
       "Content-Length",
       "X-Cache-Status",
@@ -104,6 +109,15 @@ app.use(
 
 // Cheap, distributed IP protection runs before session/database hydration.
 app.use(
+  "/health",
+  rateLimit({
+    keyPrefix: "health",
+    identity: "ip",
+    windowSeconds: 60,
+    maxRequests: 60,
+  })
+)
+app.use(
   "/api/*",
   rateLimit({
     keyPrefix: "ingress",
@@ -119,21 +133,21 @@ app.use(
     keyPrefix: "login-ingress",
     identity: "ip",
     windowSeconds: 60,
-    maxRequests: 30,
+    maxRequests: 10,
     failClosed: true,
   })
 )
 app.use("/api/*", async (c, next) => {
-  if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
-    const origin = c.req.header("origin")
-    if (
-      (origin && !isOriginAllowed(origin)) ||
-      c.req.header("sec-fetch-site") === "cross-site"
-    ) {
-      return c.json({ error: "Untrusted request origin." }, 403)
-    }
+  const origin = c.req.header("origin")
+  if (origin && !isOriginAllowed(origin)) {
+    return c.json({ error: "Untrusted request origin." }, 403)
   }
-  return next()
+  if (c.req.header("sec-fetch-site") === "cross-site") {
+    return c.json({ error: "Cross-site requests are not allowed." }, 403)
+  }
+  await next()
+  c.header("Cache-Control", "private, no-store")
+  c.header("Pragma", "no-cache")
 })
 app.get("/metrics", metricsResponse)
 
@@ -153,9 +167,8 @@ app.use("/api/auth/*", async (c, next) => {
  * Infrastructure health endpoint verifying Alpine Postgres + Alpine Redis connectivity.
  */
 app.get("/health", async (c) => {
-  const startedAt = Date.now()
-  let dbStatus: "ok" | "error" = "error"
-  let redisStatus: "ok" | "error" = "error"
+  let dbHealthy = false
+  let redisHealthy = false
 
   try {
     await db.execute(sql`SELECT 1`)
@@ -163,32 +176,21 @@ app.get("/health", async (c) => {
     await db.execute(sql`SELECT 1 FROM location_points LIMIT 0`)
     await db.execute(sql`SELECT 1 FROM transaction_outbox LIMIT 0`)
     await db.execute(sql`SELECT 1 FROM uploaded_assets LIMIT 0`)
-    dbStatus = "ok"
+    dbHealthy = true
   } catch (error) {
     console.error("[health] Postgres check failed:", error)
   }
 
   try {
     const pong = await getRedis().ping()
-    if (pong === "PONG") redisStatus = "ok"
+    redisHealthy = pong === "PONG"
   } catch (error) {
     console.error("[health] Redis check failed:", error)
   }
 
-  const healthy = dbStatus === "ok" && redisStatus === "ok"
-  return c.json(
-    {
-      status: healthy ? "ok" : "degraded",
-      service: "dar-charity-hono-api",
-      environment: env.NODE_ENV,
-      database: "postgresql",
-      dbStatus,
-      redisStatus,
-      eatDate: getEatDateString(),
-      latencyMs: Date.now() - startedAt,
-    },
-    healthy ? 200 : 503
-  )
+  const healthy = dbHealthy && redisHealthy
+  c.header("Cache-Control", "no-store")
+  return c.json({ status: healthy ? "ok" : "degraded" }, healthy ? 200 : 503)
 })
 
 /**
@@ -267,36 +269,11 @@ app.use(
   })
 )
 
-app.get("/api/v1", (c) => {
+app.get("/api/v1", requireAuth(), (c) => {
   return c.json({
-    service: "Dar Charity Foundation Hono API",
+    ok: true,
     version: "1.0.0",
     timezone: "Africa/Dar_es_Salaam",
-    endpoints: [
-      "/health",
-      "/api/auth/*",
-      "/api/v1/me",
-      "/api/v1/auth/change-password",
-      "/api/v1/dashboard",
-      "/api/v1/employees",
-      "/api/v1/departments",
-      "/api/v1/shifts",
-      "/api/v1/attendance",
-      "/api/v1/reports/daily",
-      "/api/v1/grading",
-      "/api/v1/rankings",
-      "/api/v1/tasks",
-      "/api/v1/leave",
-      "/api/v1/analytics",
-      "/api/v1/notifications",
-      "/api/v1/audit",
-      "/api/v1/cron/automation",
-      "/api/v1/uploads/employee-photo",
-      "/api/v1/uploads/field-proof",
-      "/api/v1/mobile/bootstrap",
-      "/api/v1/mobile/tracking",
-      "/api/v1/admin/locations/live",
-    ],
   })
 })
 
@@ -334,13 +311,7 @@ app.route("/api/v1/mobile", mobileRoutes)
 app.route("/api/v1/admin/locations", adminLocationRoutes)
 
 app.notFound((c) => {
-  return c.json(
-    {
-      error: "Not Found",
-      path: c.req.path,
-    },
-    404
-  )
+  return c.json({ error: "Not Found" }, 404)
 })
 
 app.onError((err, c) => {
