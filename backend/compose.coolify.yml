@@ -13,9 +13,9 @@ x-api-environment: &api-environment
   DATABASE_URL: postgresql://${POSTGRES_USER:-dar_foundation}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in Coolify}@postgres:5432/${POSTGRES_DB:-dar_foundation}
   REDIS_URL: redis://redis:6379
   BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in Coolify}
-  BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://api.darfoundation.online}
-  FRONTEND_URL: ${FRONTEND_URL:-https://darfoundation.online}
-  CORS_ORIGINS: ${CORS_ORIGINS:-https://darfoundation.online}
+  BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://api.darcharityfoundation.com.de}
+  FRONTEND_URL: ${FRONTEND_URL:-https://darcharityfoundation.com.de}
+  CORS_ORIGINS: ${CORS_ORIGINS:-https://darcharityfoundation.com.de}
   COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
   CRON_SECRET: ${CRON_SECRET:?Set CRON_SECRET in Coolify}
   LOCATION_RETENTION_DAYS: ${LOCATION_RETENTION_DAYS:-30}
@@ -70,7 +70,7 @@ services:
       target: tooling
     environment:
       <<: *api-environment
-      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-habib@darfoundation.online}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-habib@darcharityfoundation.com.de}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
     command: ["sh", "-c", "node dist/db/migrate.js && node dist/db/bootstrap-admin.js"]
     depends_on:

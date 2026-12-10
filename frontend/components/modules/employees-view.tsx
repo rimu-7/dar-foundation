@@ -261,7 +261,15 @@ export function EmployeesView({
       setEmailManuallyEdited(false)
       setSuggestedPrefix(null)
       setCredential({
+        name: res.data.name,
+        employeeCode: res.data.employeeCode,
         email: res.data.email,
+        phone: res.data.phone,
+        role: res.data.role,
+        jobTitle: res.data.jobTitle,
+        departmentName: res.data.departmentName,
+        shiftName: res.data.shiftName,
+        hireDate: res.data.hireDate,
         temporaryPassword: res.data.temporaryPassword,
         activationExpiresAt: res.data.activationExpiresAt,
       })
@@ -923,8 +931,10 @@ export function EmployeesView({
                 <DialogHeader>
                   <DialogTitle>Register New Employee</DialogTitle>
                   <DialogDescription>
-                    Creates an employee ID and corporate email, then issues a
-                    unique activation credential valid for 24 hours.
+                    Creates an employee ID and corporate email. The
+                    employee&apos;s phone number is set as their initial default
+                    password (valid for 72 hours), and they must set a personal
+                    password on first sign-in.
                   </DialogDescription>
                 </DialogHeader>
                 {modalError && (
@@ -1030,13 +1040,20 @@ export function EmployeesView({
                     </Field>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <Field>
-                        <FieldLabel htmlFor="reg-phone">Phone</FieldLabel>
+                        <FieldLabel htmlFor="reg-phone">
+                          Phone Number (Default Password)
+                        </FieldLabel>
                         <Input
                           id="reg-phone"
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
-                          placeholder="+255 7XX XXX XXX"
+                          placeholder="+255712345678"
+                          required
                         />
+                        <FieldDescription className="text-[11px]">
+                          Required (min 8 digits). Used as the employee&apos;s
+                          initial login password.
+                        </FieldDescription>
                       </Field>
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">

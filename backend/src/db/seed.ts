@@ -190,7 +190,7 @@ async function seed() {
   await upsertStaffAccount({
     id: "dcf-0003",
     name: "Amina Juma",
-    email: "amina@darfoundation.online",
+    email: "amina@darcharityfoundation.com.de",
     role: "employee",
     password: staffPassword,
     employeeCode: "DCF-0003",

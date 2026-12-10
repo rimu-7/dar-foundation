@@ -138,6 +138,7 @@ app.use(
   })
 )
 app.use("/api/*", async (c, next) => {
+  if (c.req.method === "OPTIONS") return next()
   const origin = c.req.header("origin")
   if (origin && !isOriginAllowed(origin)) {
     return c.json({ error: "Untrusted request origin." }, 403)

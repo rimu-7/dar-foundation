@@ -685,7 +685,7 @@ export function AppShell({
             </div>
             <div className="hidden items-center gap-2 text-xs text-muted-foreground lg:flex">
               <FileSpreadsheet className="size-3.5 text-primary" />
-              <span>darfoundation.online</span>
+              <span>darcharityfoundation.com.de</span>
             </div>
           </div>
 

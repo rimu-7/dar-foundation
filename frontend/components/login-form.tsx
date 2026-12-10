@@ -139,7 +139,7 @@ export function LoginForm({ initialError }: { initialError?: string }) {
               Dar Charity Foundation
             </div>
             <div className="text-xs text-muted-foreground">
-              Tanzania · darfoundation.online
+              Tanzania · darcharityfoundation.com.de
             </div>
           </div>
         </div>
@@ -172,7 +172,7 @@ export function LoginForm({ initialError }: { initialError?: string }) {
                   id="email"
                   type="email"
                   autoComplete="email"
-                  placeholder="name@darfoundation.online"
+                  placeholder="name@darcharityfoundation.com.de"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -245,7 +245,7 @@ export function LoginForm({ initialError }: { initialError?: string }) {
 
       <CardFooter className="flex items-center justify-between text-xs text-muted-foreground">
         <span>Africa/Dar_es_Salaam (EAT)</span>
-        <span>darfoundation.online</span>
+        <span>darcharityfoundation.com.de</span>
       </CardFooter>
 
       <Dialog open={forgotOpen} onOpenChange={setForgotOpen}>
@@ -297,7 +297,7 @@ export function LoginForm({ initialError }: { initialError?: string }) {
                     <InputGroupInput
                       id="forgot-email"
                       type="email"
-                      placeholder="name@darfoundation.online"
+                      placeholder="name@darcharityfoundation.com.de"
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
                       required

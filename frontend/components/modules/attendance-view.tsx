@@ -124,6 +124,9 @@ export function AttendanceView({
   const [fallbackModalType, setFallbackModalType] = React.useState<
     "in" | "out" | null
   >(null)
+  const [gpsFailureReason, setGpsFailureReason] = React.useState<
+    "insecure_origin" | "permission_denied" | "unavailable" | "timeout" | null
+  >(null)
   const [manualLocation, setManualLocation] = React.useState("")
   const [notes, setNotes] = React.useState("")
   const [gpsLoading, setGpsLoading] = React.useState(false)
@@ -138,30 +141,73 @@ export function AttendanceView({
   const mapSectionRef = React.useRef<HTMLDivElement>(null)
 
   const acquireFreshGps = React.useCallback((): Promise<{
-    lat: number
-    lng: number
-    accuracy: number
-  } | null> => {
+    coords: { lat: number; lng: number; accuracy: number } | null
+    reason:
+      | "insecure_origin"
+      | "permission_denied"
+      | "unavailable"
+      | "timeout"
+      | null
+  }> => {
     return new Promise((resolve) => {
+      if (typeof window !== "undefined" && !window.isSecureContext) {
+        resolve({ coords: null, reason: "insecure_origin" })
+        return
+      }
       if (typeof navigator === "undefined" || !navigator.geolocation) {
-        resolve(null)
+        resolve({ coords: null, reason: "unavailable" })
         return
       }
       setGpsLoading(true)
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setGpsLoading(false)
-          resolve({
+
+      const finish = (
+        coords: { lat: number; lng: number; accuracy: number } | null,
+        reason:
+          | "insecure_origin"
+          | "permission_denied"
+          | "unavailable"
+          | "timeout"
+          | null
+      ) => {
+        setGpsLoading(false)
+        resolve({ coords, reason })
+      }
+
+      const onSuccess = (pos: GeolocationPosition) => {
+        finish(
+          {
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
             accuracy: Math.round(pos.coords.accuracy),
-          })
+          },
+          null
+        )
+      }
+
+      // First try high-accuracy GPS; if unavailable or timed out indoors/on desktop,
+      // automatically fall back to network/Wi-Fi geolocation before asking for manual location.
+      navigator.geolocation.getCurrentPosition(
+        onSuccess,
+        (err) => {
+          if (err.code === 1) {
+            finish(null, "permission_denied")
+            return
+          }
+          navigator.geolocation.getCurrentPosition(
+            onSuccess,
+            (fallbackErr) => {
+              const reason =
+                fallbackErr.code === 1
+                  ? "permission_denied"
+                  : fallbackErr.code === 3
+                    ? "timeout"
+                    : "unavailable"
+              finish(null, reason)
+            },
+            { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+          )
         },
-        () => {
-          setGpsLoading(false)
-          resolve(null)
-        },
-        { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
       )
     })
   }, [])
@@ -225,8 +271,10 @@ export function AttendanceView({
 
   async function executeAutoGpsCheck(type: "in" | "out") {
     setFeedback(null)
-    const coords = await acquireFreshGps()
+    setGpsFailureReason(null)
+    const { coords, reason } = await acquireFreshGps()
     if (!coords) {
+      setGpsFailureReason(reason)
       setFallbackModalType(type)
       return
     }
@@ -556,11 +604,17 @@ export function AttendanceView({
               >
                 <DialogContent className="sm:max-w-md">
                   <DialogHeader>
-                    <DialogTitle>GPS Signal Unavailable</DialogTitle>
+                    <DialogTitle>
+                      {gpsFailureReason === "insecure_origin"
+                        ? "Enter Your Work Location"
+                        : "GPS Signal Unavailable"}
+                    </DialogTitle>
                     <DialogDescription>
-                      Browser geolocation failed or was blocked. Enter your
-                      current area or work location to record{" "}
-                      {fallbackModalType === "in" ? "Check-In" : "Check-Out"}.
+                      {gpsFailureReason === "insecure_origin"
+                        ? `Automatic browser GPS requires HTTPS (this page is currently opened over HTTP). Enter your current area or work location to record ${fallbackModalType === "in" ? "Check-In" : "Check-Out"}.`
+                        : gpsFailureReason === "permission_denied"
+                          ? `Location permission is blocked in your browser settings. Allow location access and retry, or enter your work location manually to record ${fallbackModalType === "in" ? "Check-In" : "Check-Out"}.`
+                          : `Browser geolocation timed out or could not get a fix. Retry GPS or enter your current area/work location to record ${fallbackModalType === "in" ? "Check-In" : "Check-Out"}.`}
                     </DialogDescription>
                   </DialogHeader>
                   <form onSubmit={handleManualFallbackSubmit}>
@@ -581,6 +635,22 @@ export function AttendanceView({
                         </FieldDescription>
                       </Field>
                       <DialogFooter>
+                        {gpsFailureReason !== "insecure_origin" &&
+                          fallbackModalType && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              disabled={gpsLoading || isPending}
+                              onClick={() => {
+                                const retryType = fallbackModalType
+                                setFallbackModalType(null)
+                                void executeAutoGpsCheck(retryType)
+                              }}
+                            >
+                              {gpsLoading ? <Spinner /> : <LocateFixed />}
+                              <span>Retry GPS</span>
+                            </Button>
+                          )}
                         <Button
                           type="button"
                           variant="outline"

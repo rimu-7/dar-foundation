@@ -40,8 +40,8 @@ docker compose up --build -d
 ## 2. Deploy to Production (Coolify + Contabo)
 
 Point two DNS `A` records to your Contabo server IP:
-- `darfoundation.online`
-- `api.darfoundation.online`
+- `darcharityfoundation.com.de`
+- `api.darcharityfoundation.com.de`
 
 ### Coolify Resource 1 — Backend
 
@@ -49,16 +49,16 @@ Point two DNS `A` records to your Contabo server IP:
 - **Build Pack:** Docker Compose
 - **Base Directory:** `/backend`
 - **Docker Compose Location:** `compose.coolify.yml`
-- **Domains:** assign `https://api.darfoundation.online:4000` **only** to the `api` service (leave `postgres`, `redis`, `worker`, `migrate` private)
+- **Domains:** assign `https://api.darcharityfoundation.com.de:4000` **only** to the `api` service (leave `postgres`, `redis`, `worker`, `migrate` private)
 - **Environment Variables:**
   - `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD`
   - `BETTER_AUTH_SECRET` (32+ random hex chars)
   - `CRON_SECRET` (32+ random hex chars)
-  - `BETTER_AUTH_URL=https://api.darfoundation.online`
-  - `FRONTEND_URL=https://darfoundation.online`
-  - `CORS_ORIGINS=https://darfoundation.online`
-  - `COOKIE_DOMAIN=.darfoundation.online`
-  - `SEED_ADMIN_EMAIL=habib@darfoundation.online`
+  - `BETTER_AUTH_URL=https://api.darcharityfoundation.com.de`
+  - `FRONTEND_URL=https://darcharityfoundation.com.de`
+  - `CORS_ORIGINS=https://darcharityfoundation.com.de`
+  - `COOKIE_DOMAIN=.darcharityfoundation.com.de`
+  - `SEED_ADMIN_EMAIL=habib@darcharityfoundation.com.de`
   - `SEED_ADMIN_PASSWORD=<strong-password>`
 
 On first deploy, `migrate` (`exclude_from_hc: true`, `restart: "no"`) applies all migrations and creates only the initial `super_admin` account. On subsequent deploys it leaves existing accounts unchanged.
@@ -70,7 +70,7 @@ On first deploy, `migrate` (`exclude_from_hc: true`, `restart: "no"`) applies al
 - **Base Directory:** `/frontend`
 - **Dockerfile Location:** `Dockerfile`
 - **Port:** `3000`
-- **Domain:** `https://darfoundation.online`
+- **Domain:** `https://darcharityfoundation.com.de`
 - **Environment Variables:**
-  - `NEXT_PUBLIC_API_URL=https://api.darfoundation.online` *(enable **Available at Buildtime**)*
-  - `HONO_INTERNAL_URL=https://api.darfoundation.online`
+  - `NEXT_PUBLIC_API_URL=https://api.darcharityfoundation.com.de` *(enable **Available at Buildtime**)*
+  - `HONO_INTERNAL_URL=https://api.darcharityfoundation.com.de`

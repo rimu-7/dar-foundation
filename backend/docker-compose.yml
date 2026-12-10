@@ -69,7 +69,7 @@ services:
       target: tooling
     environment:
       <<: *api-environment
-      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-habib@darfoundation.online}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-habib@darcharityfoundation.com.de}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-ChangeMeLocalAdmin123!}
     command: ["sh", "-c", "node dist/db/migrate.js && node dist/db/bootstrap-admin.js"]
     depends_on:

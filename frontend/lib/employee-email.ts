@@ -1,4 +1,4 @@
-export const CORPORATE_EMAIL_DOMAIN = "darfoundation.online"
+export const CORPORATE_EMAIL_DOMAIN = "darcharityfoundation.com.de"
 export const DEFAULT_EMPLOYEE_PASSWORD = "Password123"
 
 export function buildCorporateEmailBase(fullName: string): string {

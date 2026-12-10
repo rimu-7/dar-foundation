@@ -39,7 +39,7 @@ export async function resolveAreaName(
         const res = await fetch(url, {
           headers: {
             "User-Agent":
-              "DarCharityFoundationPortal/1.0 (https://attendance.darfoundation.online)",
+              "DarCharityFoundationPortal/1.0 (https://darcharityfoundation.com.de)",
             "Accept-Language": "en",
           },
           signal: AbortSignal.timeout(1800),

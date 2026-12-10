@@ -22,7 +22,15 @@ const registerEmployeeSchema = z.object({
   image: optionalPhotoUrlSchema,
   departmentId: z.string().min(1, "Select a department"),
   jobTitle: z.string().trim().min(2, "Job title is required").max(120),
-  phone: z.string().trim().max(30).optional().default(""),
+  phone: z
+    .string()
+    .trim()
+    .min(1, "Phone number is required (used as the initial login password)")
+    .max(30)
+    .refine((value) => value.replace(/\s+/g, "").length >= 8, {
+      message:
+        "Phone number must be at least 8 characters (used as the initial login password)",
+    }),
   role: z.enum(["employee", "supervisor"]),
   supervisorId: z.string().nullable().optional(),
   shiftId: z.string().nullable().optional(),
@@ -71,17 +79,24 @@ const updateDepartmentSchema = z.object({
   isActive: z.boolean(),
 })
 
+export interface RegisteredEmployeeCredential {
+  id: string
+  employeeCode: string
+  name: string
+  email: string
+  phone: string
+  role: "employee" | "supervisor"
+  jobTitle: string
+  departmentName: string
+  shiftName: string | null
+  hireDate: string
+  temporaryPassword: string
+  activationExpiresAt: string
+}
+
 export async function registerEmployee(
   input: z.infer<typeof registerEmployeeSchema>
-): Promise<
-  ActionResult<{
-    employeeCode: string
-    id: string
-    email: string
-    temporaryPassword: string
-    activationExpiresAt: string
-  }>
-> {
+): Promise<ActionResult<RegisteredEmployeeCredential>> {
   const parsed = registerEmployeeSchema.safeParse(input)
   if (!parsed.success)
     return {
@@ -89,13 +104,7 @@ export async function registerEmployee(
       error: parsed.error.issues[0]?.message ?? "Please check the form values.",
     }
   input = parsed.data
-  return mutate<{
-    employeeCode: string
-    id: string
-    email: string
-    temporaryPassword: string
-    activationExpiresAt: string
-  }>("/employees", "POST", input)
+  return mutate<RegisteredEmployeeCredential>("/employees", "POST", input)
 }
 
 export async function updateEmployee(

@@ -1,5 +1,5 @@
 import { createToken } from "./id.js"
-export const CORPORATE_EMAIL_DOMAIN = "darfoundation.online"
+export const CORPORATE_EMAIL_DOMAIN = "darcharityfoundation.com.de"
 // Retained only to reject the legacy known password during password changes.
 export const DEFAULT_EMPLOYEE_PASSWORD = "Password123"
 export const createActivationSecret = () => createToken(32)

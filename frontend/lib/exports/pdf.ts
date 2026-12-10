@@ -26,7 +26,7 @@ export function exportAnalyticsToPdf(payload: ExportAnalyticsPayload) {
   )
   doc.setFontSize(10)
   doc.text(
-    `darfoundation.online  |  Period: ${payload.range.start} to ${payload.range.end} (EAT / UTC+3)`,
+    `darcharityfoundation.com.de  |  Period: ${payload.range.start} to ${payload.range.end} (EAT / UTC+3)`,
     36,
     47
   )

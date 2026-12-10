@@ -66,7 +66,15 @@ const registerEmployeeSchema = z.object({
   supervisorId: z.string().nullable().optional(),
   shiftId: z.string().nullable().optional(),
   jobTitle: z.string().trim().min(2, "Job title is required").max(120),
-  phone: z.string().trim().max(30).optional().default(""),
+  phone: z
+    .string()
+    .trim()
+    .min(1, "Phone number is required (used as the initial login password)")
+    .max(30)
+    .refine((value) => value.replace(/\s+/g, "").length >= 8, {
+      message:
+        "Phone number must be at least 8 characters (used as the initial login password)",
+    }),
   hireDate: calendarDate.optional(),
   image: z.string().url().nullable().optional(),
 })
@@ -655,7 +663,7 @@ employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
     sanitizeEmailLocalPart(parsed.data.email) ||
     buildCorporateEmailBase(parsed.data.name)
   const normalizedEmail = `${cleanPrefix}@${CORPORATE_EMAIL_DOMAIN}`
-  const effectivePassword = createActivationSecret()
+  const effectivePassword = parsed.data.phone.replace(/\s+/g, "")
 
   const [existingUser, deptRows, shiftRows, supRows] = await Promise.all([
     db
@@ -664,7 +672,7 @@ employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
       .where(eq(user.email, normalizedEmail))
       .limit(1),
     db
-      .select({ id: departments.id })
+      .select({ id: departments.id, name: departments.name })
       .from(departments)
       .where(
         and(
@@ -675,7 +683,7 @@ employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
       .limit(1),
     parsed.data.shiftId
       ? db
-          .select({ id: shifts.id })
+          .select({ id: shifts.id, name: shifts.name })
           .from(shifts)
           .where(
             and(eq(shifts.id, parsed.data.shiftId), eq(shifts.isActive, true))
@@ -803,7 +811,14 @@ employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
       data: {
         id: employeeId,
         employeeCode,
+        name: parsed.data.name,
         email: normalizedEmail,
+        phone: parsed.data.phone,
+        role: parsed.data.role,
+        jobTitle: parsed.data.jobTitle,
+        departmentName: deptRows[0].name,
+        shiftName: shiftRows[0]?.name ?? null,
+        hireDate,
         temporaryPassword: effectivePassword,
         activationExpiresAt: expiresAt.toISOString(),
       },

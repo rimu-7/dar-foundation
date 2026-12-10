@@ -10,7 +10,7 @@ import { AppProviders } from "@/components/app-providers"
 export const metadata: Metadata = {
   title: "Dar Charity Foundation | Attendance & Performance System",
   description:
-    "Employee Attendance & Performance Management System for Dar Charity Foundation (Tanzania) — darfoundation.online.",
+    "Employee Attendance & Performance Management System for Dar Charity Foundation (Tanzania) — darcharityfoundation.com.de.",
 }
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-sans" })
