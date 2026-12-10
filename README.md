@@ -236,33 +236,35 @@ Both hostnames can run on the same server and public IP:
 
 Use the dedicated `compose.coolify.yml` when Coolify manages the server's
 reverse proxy. Do not select the root `docker-compose.yml` (local development)
-or `compose.production.yml` (the latter starts its own Caddy proxy on ports 80
-and 443). In the Coolify Git repository resource, choose the Docker Compose
-build strategy, keep the base directory at `/`, and set Docker Compose Location
-to `compose.coolify.yml`.
+or `compose.production.yml` (the latter starts its own TLS Caddy proxy on ports
+80 and 443). In the Coolify Git repository resource, choose the **Docker
+Compose** build pack, keep the base directory at `/`, and set **Docker Compose
+Location** to `compose.coolify.yml`.
 
-Set one HTTPS frontend domain in the Coolify resource, such as
-`https://darfoundation.online`. The Compose file derives the frontend, auth, CORS,
-and browser API URLs from Coolify's `COOLIFY_FQDN`; no URL variables need to be
-copied into a repository `.env` file. Coolify generates and retains the database
-username/password and the auth, cron, and initial administrator passwords
-through the `SERVICE_*` variables referenced in the Compose file. Do not replace
-them with empty values. Optional database pool and upload settings can also be
-set in the resource environment.
+`compose.coolify.yml` includes a lightweight internal HTTP `gateway` service on
+port `8080` (`deploy/Caddyfile.coolify`) that forwards `/api/*` intact to
+`api:4000` (with 16 MB upload support and without stripping `/api`) and all
+other traffic to `web:3000`. In Coolify's **Domains** settings, assign your
+single HTTPS domain (for example `https://darfoundation.online:8080`) **only**
+to the `gateway` service. Leave `web`, `api`, `worker`, `postgres`, and `redis`
+private with no public domains or ports.
 
-In Coolify's **Domains** settings, route the single frontend hostname to service
-`web` on internal port `3000`. Add a `/api` path route on that same hostname to
-service `api` on internal port `4000`; this keeps browser authentication
-same-origin and makes the generated URL valid as an exact origin. Point the DNS
-record to the Contabo server and let Coolify manage TLS. PostgreSQL and Redis are
-private Compose services and should not be given public domains or ports.
+Set the required production environment variables in Coolify's **Environment
+Variables** tab (enable **Available at Buildtime** for `APP_URL`):
 
-For the first deployment only, set `COMPOSE_PROFILES` to `bootstrap`. This runs
-the idempotent administrator bootstrap after migrations. It defaults the login
-email to `admin@<Coolify domain>`; set `SEED_ADMIN_EMAIL` if you want another
-address. Copy the generated `SERVICE_PASSWORD_64_ADMIN` value from Coolify's
-environment page and store it securely for the first sign-in. After bootstrap
-succeeds, remove `COMPOSE_PROFILES` and redeploy. Never enable the development
+- `APP_URL` — exact HTTPS origin with no trailing slash (for example `https://darfoundation.online`)
+- `POSTGRES_USER` (defaults to `dar_foundation`), `POSTGRES_DB` (defaults to `dar_foundation`), `POSTGRES_PASSWORD`
+- `BETTER_AUTH_SECRET` (at least 32 random hex chars)
+- `CRON_SECRET` (at least 32 random hex chars)
+- `SEED_ADMIN_EMAIL` (defaults to `habib@darfoundation.online`) and `SEED_ADMIN_PASSWORD` (at least 12 characters)
+
+On every deploy, the one-shot `migrate` service (`exclude_from_hc: true`,
+`restart: "no"`) runs Drizzle migrations and then runs the idempotent
+`bootstrap-admin.js` script. On a fresh database, it creates only the initial
+`super_admin` account and `Administration` department with no demo data. On
+subsequent deploys, it detects the existing administrator and exits cleanly
+without modifying credentials (you may remove `SEED_ADMIN_PASSWORD` from
+Coolify after the first successful deployment). Never enable the development
 demo seed in production.
 
 `compose.production.yml` provides two mutually exclusive modes. The `combined`

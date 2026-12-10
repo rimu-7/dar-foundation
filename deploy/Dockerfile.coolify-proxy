@@ -1,0 +1,4 @@
+FROM caddy:2-alpine
+COPY Caddyfile.coolify /etc/caddy/Caddyfile
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=4 CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
