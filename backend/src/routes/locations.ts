@@ -13,6 +13,7 @@ import {
   type SQL,
 } from "drizzle-orm"
 import { Hono } from "hono"
+import { HTTPException } from "hono/http-exception"
 import { z } from "zod"
 import {
   db,
@@ -24,7 +25,12 @@ import {
   locationSessions,
   user,
 } from "../db/index.js"
-import { type AppBindings, requireRole } from "../middleware/auth.js"
+import {
+  type AppBindings,
+  isOwnerSuperAdmin,
+  requireAdminAccess,
+  requireRole,
+} from "../middleware/auth.js"
 import { env } from "../lib/env.js"
 import {
   LOCATION_STALE_AFTER_MS,
@@ -402,7 +408,7 @@ adminLocationRoutes.get("/employees/:id/history", async (c) => {
 })
 adminLocationRoutes.post(
   "/sessions/:id/stop",
-  requireRole(["super_admin"]),
+  requireAdminAccess(),
   async (c) => {
   const parsed = locationUuid.safeParse(c.req.param("id"))
   if (!parsed.success) return c.json({ error: "Invalid session ID" }, 400)
@@ -414,6 +420,11 @@ adminLocationRoutes.post(
       .where(eq(locationSessions.id, parsed.data))
       .limit(1)
     if (!snapshot) return null
+    if (!isOwnerSuperAdmin(actor) && snapshot.employeeId === actor.user.id) {
+      throw new HTTPException(403, {
+        message: "Delegated admins cannot stop their own location session.",
+      })
+    }
     await lockLocationEmployee(tx, snapshot.employeeId)
     const [session] = await tx
       .select()
@@ -447,7 +458,7 @@ const correctionSchema = z.strictObject({
 })
 adminLocationRoutes.post(
   "/sessions/:id/corrections",
-  requireRole(["super_admin"]),
+  requireAdminAccess(),
   async (c) => {
   const id = locationUuid.safeParse(c.req.param("id")),
     body = correctionSchema.safeParse(await c.req.json().catch(() => null))
@@ -467,6 +478,11 @@ adminLocationRoutes.post(
       .where(eq(locationSessions.id, id.data))
       .limit(1)
     if (!snapshot) return null
+    if (!isOwnerSuperAdmin(actor) && snapshot.employeeId === actor.user.id) {
+      throw new HTTPException(403, {
+        message: "Delegated admins cannot modify their own location session.",
+      })
+    }
     await lockLocationEmployee(tx, snapshot.employeeId)
     const [session] = await tx
       .select()

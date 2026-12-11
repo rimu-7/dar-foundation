@@ -8,6 +8,7 @@ export interface ScopedEmployeeItem {
   role: string
   banned: boolean
   isActive: boolean
+  isAdminDelegate?: boolean
   departmentId: string
   departmentName: string
   departmentCode: string

@@ -7,7 +7,7 @@ import { ApiError } from "./api/errors"
 import { authCookieHeader } from "./api/paths"
 import { serverApiRequest } from "./api/server"
 import { safeReturnPath } from "./navigation"
-import type { AppRole } from "./permissions"
+import { hasAdminAccess, type AppRole } from "./permissions"
 import type { PortalSession } from "./types/session"
 
 export const getPortalSession = cache(
@@ -42,6 +42,11 @@ export async function requirePortalSession(
   if (session.user.mustChangePassword && !passwordPage)
     redirect("/change-password")
   if (!session.user.mustChangePassword && passwordPage) redirect("/dashboard")
-  if (roles && !roles.includes(session.user.role)) redirect("/dashboard")
+  if (
+    roles &&
+    !roles.includes(session.user.role) &&
+    !(roles.includes("super_admin") && hasAdminAccess(session.user, session.profile))
+  )
+    redirect("/dashboard")
   return session
 }

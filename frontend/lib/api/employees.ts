@@ -49,6 +49,7 @@ const updateEmployeeSchema = z.object({
   supervisorId: z.string().nullable().optional(),
   shiftId: z.string().nullable().optional(),
   hireDate: z.iso.date(),
+  isAdminDelegate: z.boolean().optional(),
 })
 
 const toggleStatusSchema = z.object({

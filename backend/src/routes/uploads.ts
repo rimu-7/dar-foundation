@@ -9,8 +9,8 @@ import {
 } from "../lib/uploadthing.js"
 import {
   type AppBindings,
+  requireAdminAccess,
   requireAuth,
-  requireRole,
 } from "../middleware/auth.js"
 
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024
@@ -19,7 +19,7 @@ export const uploadRoutes = new Hono<AppBindings>()
 for (const purpose of ["employee-photo", "field-proof"] as const) {
   uploadRoutes.post(
     `/${purpose}`,
-    purpose === "employee-photo" ? requireRole(["super_admin"]) : requireAuth(),
+    purpose === "employee-photo" ? requireAdminAccess() : requireAuth(),
     async (c) => {
       if (processing >= 2) {
         c.header("Retry-After", "5")

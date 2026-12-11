@@ -17,6 +17,7 @@ import { cachedQuery, invalidateCacheTags } from "../lib/cache.js"
 import { getEatDateString } from "../lib/timezone.js"
 import {
   type AppBindings,
+  hasAdminAccess,
   requireAuth,
   requireStaff,
   requireRole,
@@ -74,10 +75,11 @@ leaveRoutes.get("/", requireAuth(), async (c) => {
   const todayEat = getEatDateString()
   const viewerProfileId = session.profile?.id ?? null
   const viewerRole = session.user.role
+  const viewerHasAdmin = hasAdminAccess(session)
 
   const cached = await cachedQuery(
     {
-      key: `leave:pg:v2:${viewerRole}:${viewerProfileId ?? session.user.id}:${JSON.stringify(q)}:${todayEat}`,
+      key: `leave:pg:v3:${viewerRole}:${viewerHasAdmin ? "admin" : "std"}:${viewerProfileId ?? session.user.id}:${JSON.stringify(q)}:${todayEat}`,
       tags: ["leave", "employees"],
       ttlSeconds: 180,
     },
@@ -89,15 +91,14 @@ leaveRoutes.get("/", requireAuth(), async (c) => {
       const revProf = alias(employeeProfiles, "leave_rev_prof")
       const revUser = alias(user, "leave_rev_user")
 
-      const scopeWhere =
-        viewerRole === "super_admin"
-          ? undefined
-          : viewerRole === "supervisor" && viewerProfileId
-            ? or(
-                eq(leaveRequests.employeeId, viewerProfileId),
-                eq(leaveRequests.supervisorId, viewerProfileId)
-              )
-            : eq(leaveRequests.employeeId, viewerProfileId ?? "__none__")
+      const scopeWhere = viewerHasAdmin
+        ? undefined
+        : viewerRole === "supervisor" && viewerProfileId
+          ? or(
+              eq(leaveRequests.employeeId, viewerProfileId),
+              eq(leaveRequests.supervisorId, viewerProfileId)
+            )
+          : eq(leaveRequests.employeeId, viewerProfileId ?? "__none__")
 
       const tab =
         viewerRole === "super_admin"
@@ -175,14 +176,14 @@ leaveRoutes.get("/", requireAuth(), async (c) => {
           r.endDate >= todayEat,
         canReview:
           r.status === "pending" &&
-          (viewerRole === "super_admin" ||
+          r.employeeId !== viewerProfileId &&
+          (viewerHasAdmin ||
             (viewerRole === "supervisor" &&
               viewerProfileId !== null &&
-              r.supervisorId === viewerProfileId &&
-              r.employeeId !== viewerProfileId)),
+              r.supervisorId === viewerProfileId)),
         canCancel:
           r.status === "pending" &&
-          (viewerProfileId === r.employeeId || viewerRole === "super_admin"),
+          (viewerProfileId === r.employeeId || viewerHasAdmin),
       }))
 
       const [counts] = await db
@@ -192,7 +193,7 @@ leaveRoutes.get("/", requireAuth(), async (c) => {
           approvedCount: sql<number>`COUNT(*) FILTER(WHERE status='approved')`,
           rejectedCount: sql<number>`COUNT(*) FILTER(WHERE status='rejected')`,
           cancelledCount: sql<number>`COUNT(*) FILTER(WHERE status='cancelled')`,
-          pendingReviewCount: sql<number>`COUNT(*) FILTER(WHERE status='pending' AND employee_id<>${viewerProfileId ?? "__none__"} AND (${viewerRole}='super_admin' OR supervisor_id=${viewerProfileId ?? "__none__"}))`,
+          pendingReviewCount: sql<number>`COUNT(*) FILTER(WHERE status='pending' AND employee_id<>${viewerProfileId ?? "__none__"} AND (${viewerHasAdmin} OR supervisor_id=${viewerProfileId ?? "__none__"}))`,
           mineTotalCount: sql<number>`COUNT(*) FILTER(WHERE employee_id=${viewerProfileId ?? "__none__"})`,
           teamTotalCount: sql<number>`COUNT(*) FILTER(WHERE employee_id<>${viewerProfileId ?? "__none__"})`,
           teamPendingCount: sql<number>`COUNT(*) FILTER(WHERE employee_id<>${viewerProfileId ?? "__none__"} AND status='pending')`,
@@ -375,12 +376,21 @@ leaveRoutes.patch(
       return c.json({ success: false, error: "Leave request not found." }, 404)
     }
 
-    const isAdmin = session.user.role === "super_admin"
+    if (existing.employeeId === session.user.id) {
+      return c.json(
+        {
+          success: false,
+          error: "You cannot approve or reject your own leave request.",
+        },
+        403
+      )
+    }
+
+    const isAdmin = hasAdminAccess(session)
     const isAssignedSupervisor =
       session.user.role === "supervisor" &&
       Boolean(session.profile?.id) &&
-      existing.supervisorId === session.profile!.id &&
-      existing.employeeId !== session.profile!.id
+      existing.supervisorId === session.profile!.id
 
     if (!isAdmin && !isAssignedSupervisor) {
       return c.json(
@@ -495,7 +505,7 @@ leaveRoutes.post("/:id/cancel", requireAuth(), async (c) => {
 
   if (
     existing.employeeId !== session.profile.id &&
-    session.user.role !== "super_admin"
+    !hasAdminAccess(session)
   ) {
     return c.json(
       {

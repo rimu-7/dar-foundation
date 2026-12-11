@@ -27,7 +27,7 @@ export async function executeJob(job: Job): Promise<Record<string, unknown>> {
     const stats = await recalculateAutoGradesForDate(
       String(job.payload.evaluationDate),
       undefined,
-      actor.role === "supervisor" ? actor.id : undefined
+      actor.hasAdminAccess ? undefined : actor.id
     )
     await invalidateCacheTags("grades", "reports", "rankings")
     return stats
@@ -43,8 +43,8 @@ export async function executeJob(job: Job): Promise<Record<string, unknown>> {
   }
   if (job.kind === "archive") {
     const actor = await jobActor(job)
-    if (actor.role !== "super_admin")
-      throw new Error("Archive generation requires Super Admin")
+    if (!actor.hasAdminAccess)
+      throw new Error("Archive generation requires Admin access")
     const result = await saveMonthlyRankingArchiveSnapshot({
       periodKey: String(job.payload.periodKey),
       generatedByUserId: actor.id,

@@ -1,7 +1,10 @@
 import { and, eq, or, inArray, type SQL } from "drizzle-orm"
 import { employeeProfiles, user } from "../db/index.js"
 import { STAFF_ROLES } from "./permissions.js"
-import type { VerifiedSessionContext } from "../middleware/auth.js"
+import {
+  hasAdminAccess,
+  type VerifiedSessionContext,
+} from "../middleware/auth.js"
 
 /**
  * Produces row-level Drizzle conditions scoping staff report/attendance queries
@@ -19,7 +22,7 @@ export function buildScopedProfileCondition(
   ]
 
   if (
-    session.user.role === "super_admin" ||
+    hasAdminAccess(session) ||
     (session.user.role === "supervisor" && !options?.teamOnlyForSupervisor)
   ) {
     return and(...conditions)!

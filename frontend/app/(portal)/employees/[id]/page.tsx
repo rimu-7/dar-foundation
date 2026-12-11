@@ -2,6 +2,7 @@ import { EmployeeProfileView } from "@/components/modules/employee-profile-view"
 import { PortalReadFailure } from "@/components/portal-read-failure"
 import type { PageProps } from "@/lib/api/paths"
 import { loadEmployeeDetail, loadPortalPage } from "@/lib/api/server-loaders"
+import { hasAdminAccess } from "@/lib/permissions"
 export default async function Page({
   params,
   searchParams,
@@ -23,6 +24,11 @@ export default async function Page({
     )
   const { data, session } = result
   return (
-    <EmployeeProfileView data={data} viewerRole={session.user.role} />
+    <EmployeeProfileView
+      data={data}
+      viewerId={session.user.id}
+      viewerRole={session.user.role}
+      viewerHasAdminAccess={hasAdminAccess(session.user, session.profile)}
+    />
   )
 }

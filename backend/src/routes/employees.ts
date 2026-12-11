@@ -59,6 +59,8 @@ import {
 import { claimProfileAsset } from "../lib/assets.js"
 import {
   type AppBindings,
+  isOwnerSuperAdmin,
+  requireAdminAccess,
   requireAuth,
   requireRole,
 } from "../middleware/auth.js"
@@ -103,6 +105,7 @@ const updateEmployeeSchema = z.object({
   phone: z.string().trim().max(30).optional().default(""),
   hireDate: calendarDate,
   image: z.string().url().nullable().optional(),
+  isAdminDelegate: z.boolean().optional(),
 })
 
 const toggleStatusSchema = z.object({
@@ -150,7 +153,7 @@ employeeRoutes.get(
   const status =
     q.status === "active" || q.status === "inactive" ? q.status : "all"
 
-  const cacheKey = `employees:pg:v1:${session.user.id}:p=${page}:s=${pageSize}:q=${search.toLowerCase()}:r=${role}:d=${departmentId}:sup=${supervisorId}:sh=${shiftId}:st=${status}`
+  const cacheKey = `employees:pg:v2:${session.user.id}:p=${page}:s=${pageSize}:q=${search.toLowerCase()}:r=${role}:d=${departmentId}:sup=${supervisorId}:sh=${shiftId}:st=${status}`
 
   const cached = await cachedQuery(
     {
@@ -226,6 +229,7 @@ employeeRoutes.get(
         phone: employeeProfiles.phone,
         hireDate: employeeProfiles.hireDate,
         isActive: employeeProfiles.isActive,
+        isAdminDelegate: employeeProfiles.isAdminDelegate,
       }
 
       const [
@@ -351,6 +355,7 @@ employeeRoutes.get(
         employees: finalRows.map((r) => ({
           ...r,
           banned: Boolean(r.banned),
+          isAdminDelegate: r.role === "supervisor" && Boolean(r.isAdminDelegate),
           isFlexibleShift: Boolean(r.isFlexibleShift),
           workingDays: Array.isArray(r.workingDays) ? r.workingDays : [],
         })),
@@ -382,8 +387,10 @@ employeeRoutes.get(
 
 employeeRoutes.get(
   "/password-reset-requests",
-  requireRole(["super_admin"]),
+  requireAdminAccess(),
   async (c) => {
+    const actor = c.get("sessionContext")!
+    const ownerAdmin = isOwnerSuperAdmin(actor)
     const rows = await db
       .select({
         id: passwordResetRequests.id,
@@ -396,6 +403,7 @@ employeeRoutes.get(
         role: user.role,
         image: user.image,
         employeeCode: employeeProfiles.employeeCode,
+        isAdminDelegate: employeeProfiles.isAdminDelegate,
         jobTitle: employeeProfiles.jobTitle,
         departmentName: departments.name,
       })
@@ -407,11 +415,30 @@ employeeRoutes.get(
       .orderBy(desc(passwordResetRequests.requestedAt))
       .limit(50)
 
+    const visibleRows = ownerAdmin
+      ? rows
+      : rows.filter(
+          (row) =>
+            row.userId !== actor.user.id &&
+            row.role !== "super_admin" &&
+            !row.isAdminDelegate
+        )
+
     return c.json({
       success: true,
-      data: rows.map((row) => ({
-        ...row,
+      data: visibleRows.map((row) => ({
+        id: row.id,
+        userId: row.userId,
+        email: row.email,
+        note: row.note,
+        status: row.status,
         requestedAt: row.requestedAt.toISOString(),
+        name: row.name,
+        role: row.role,
+        image: row.image,
+        employeeCode: row.employeeCode,
+        jobTitle: row.jobTitle,
+        departmentName: row.departmentName,
       })),
     })
   }
@@ -419,10 +446,43 @@ employeeRoutes.get(
 
 employeeRoutes.post(
   "/password-reset-requests/:requestId/dismiss",
-  requireRole(["super_admin"]),
+  requireAdminAccess(),
   async (c) => {
     const actor = c.get("sessionContext")!
     const requestId = c.req.param("requestId")
+
+    const [targetReq] = await db
+      .select({
+        id: passwordResetRequests.id,
+        userId: passwordResetRequests.userId,
+        role: user.role,
+        isAdminDelegate: employeeProfiles.isAdminDelegate,
+      })
+      .from(passwordResetRequests)
+      .innerJoin(user, eq(user.id, passwordResetRequests.userId))
+      .leftJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
+      .where(
+        and(
+          eq(passwordResetRequests.id, requestId),
+          eq(passwordResetRequests.status, "pending")
+        )
+      )
+      .limit(1)
+
+    if (!targetReq) {
+      return c.json({ error: "Pending password reset request not found." }, 404)
+    }
+    if (
+      !isOwnerSuperAdmin(actor) &&
+      (targetReq.userId === actor.user.id ||
+        targetReq.role === "super_admin" ||
+        Boolean(targetReq.isAdminDelegate))
+    ) {
+      return c.json(
+        { error: "Only the Super Admin can manage this account's reset request." },
+        403
+      )
+    }
 
     const [updated] = await db
       .update(passwordResetRequests)
@@ -480,6 +540,7 @@ employeeRoutes.get("/:id", requireAuth(), async (c) => {
       role: user.role,
       banned: user.banned,
       isActive: employeeProfiles.isActive,
+      isAdminDelegate: employeeProfiles.isAdminDelegate,
       jobTitle: employeeProfiles.jobTitle,
       phone: employeeProfiles.phone,
       hireDate: employeeProfiles.hireDate,
@@ -619,6 +680,7 @@ employeeRoutes.get("/:id", requireAuth(), async (c) => {
     employee: {
       ...emp,
       banned: Boolean(emp.banned),
+      isAdminDelegate: emp.role === "supervisor" && Boolean(emp.isAdminDelegate),
       isFlexibleShift: Boolean(emp.isFlexibleShift),
       gracePeriodMinutes: Number(emp.gracePeriodMinutes ?? 0),
       requiredDailyMinutes: Number(emp.requiredDailyMinutes ?? 480),
@@ -663,7 +725,7 @@ employeeRoutes.get("/:id", requireAuth(), async (c) => {
   })
 })
 
-employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
+employeeRoutes.post("/", requireAdminAccess(), async (c) => {
   const db = requestDb(c)
   const session = c.get("sessionContext")!
   const body = await c.req.json().catch(() => null)
@@ -846,7 +908,7 @@ employeeRoutes.post("/", requireRole(["super_admin"]), async (c) => {
   )
 })
 
-employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
+employeeRoutes.patch("/:id", requireAdminAccess(), async (c) => {
   const db = requestDb(c)
   const session = c.get("sessionContext")!
   const employeeId = c.req.param("id")
@@ -875,6 +937,7 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
       supervisorId: employeeProfiles.supervisorId,
       shiftId: employeeProfiles.shiftId,
       departmentId: employeeProfiles.departmentId,
+      isAdminDelegate: employeeProfiles.isAdminDelegate,
     })
     .from(employeeProfiles)
     .innerJoin(user, eq(employeeProfiles.id, user.id))
@@ -884,6 +947,60 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
   const current = existing[0]
   if (!current) {
     return c.json({ success: false, error: "Employee profile not found." }, 404)
+  }
+
+  const actorIsOwner = isOwnerSuperAdmin(session)
+  if (!actorIsOwner) {
+    if (current.id === session.user.id) {
+      return c.json(
+        {
+          success: false,
+          error: "Delegated admins cannot edit their own account.",
+        },
+        403
+      )
+    }
+    if (current.role === "super_admin" || current.isAdminDelegate) {
+      return c.json(
+        {
+          success: false,
+          error:
+            "Only the Super Admin can edit Super Admin or delegated admin accounts.",
+        },
+        403
+      )
+    }
+    if (parsed.data.role === "super_admin") {
+      return c.json(
+        {
+          success: false,
+          error: "Only the Super Admin can assign the Super Admin role.",
+        },
+        403
+      )
+    }
+    if (
+      parsed.data.isAdminDelegate !== undefined &&
+      parsed.data.isAdminDelegate !== Boolean(current.isAdminDelegate)
+    ) {
+      return c.json(
+        {
+          success: false,
+          error: "Only the Super Admin can grant or revoke admin access.",
+        },
+        403
+      )
+    }
+  }
+
+  if (parsed.data.isAdminDelegate === true && parsed.data.role !== "supervisor") {
+    return c.json(
+      {
+        success: false,
+        error: "Admin access can only be granted to supervisors.",
+      },
+      400
+    )
   }
 
   let nextEmail = current.email
@@ -937,19 +1054,64 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
     parsed.data.image === undefined ? current.image : parsed.data.image
 
   await db.transaction(async (tx) => {
-    await lockEmployeeManagement(tx, session.user.id)
+    const actorAuth = await lockEmployeeManagement(tx, session.user.id)
     await lockLocationEmployee(tx, employeeId)
     await validateEmployeeReferences(tx, parsed.data, employeeId)
     const [fresh] = await tx
-      .select({ role: user.role, email: user.email })
+      .select({
+        role: user.role,
+        email: user.email,
+        isAdminDelegate: employeeProfiles.isAdminDelegate,
+      })
       .from(user)
+      .innerJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
       .where(eq(user.id, employeeId))
       .limit(1)
       .for("update")
 
+    if (!fresh) {
+      throw new HTTPException(404, { message: "Employee profile not found." })
+    }
+
+    const prevAdminDelegate =
+      fresh.role === "supervisor" && Boolean(fresh.isAdminDelegate)
+    if (!actorAuth.isOwnerSuperAdmin) {
+      if (employeeId === session.user.id) {
+        throw new HTTPException(403, {
+          message: "Delegated admins cannot edit their own account.",
+        })
+      }
+      if (fresh.role === "super_admin" || prevAdminDelegate) {
+        throw new HTTPException(403, {
+          message:
+            "Only the Super Admin can edit Super Admin or delegated admin accounts.",
+        })
+      }
+      if (parsed.data.role === "super_admin") {
+        throw new HTTPException(403, {
+          message: "Only the Super Admin can assign the Super Admin role.",
+        })
+      }
+      if (
+        parsed.data.isAdminDelegate !== undefined &&
+        parsed.data.isAdminDelegate !== prevAdminDelegate
+      ) {
+        throw new HTTPException(403, {
+          message: "Only the Super Admin can grant or revoke admin access.",
+        })
+      }
+    }
+
+    const nextIsAdminDelegate =
+      parsed.data.role !== "supervisor"
+        ? false
+        : parsed.data.isAdminDelegate !== undefined
+          ? parsed.data.isAdminDelegate
+          : prevAdminDelegate
+
     const emailChanged =
-      Boolean(fresh?.email) &&
-      fresh!.email.toLowerCase() !== nextEmail.toLowerCase()
+      Boolean(fresh.email) &&
+      fresh.email.toLowerCase() !== nextEmail.toLowerCase()
 
     if (emailChanged) {
       const [taken] = await tx
@@ -1028,6 +1190,7 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
         jobTitle: parsed.data.jobTitle,
         phone: parsed.data.phone ?? "",
         hireDate: parsed.data.hireDate,
+        isAdminDelegate: nextIsAdminDelegate,
       })
       .where(eq(employeeProfiles.id, employeeId))
 
@@ -1048,6 +1211,7 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
           departmentId: current.departmentId,
           supervisorId: current.supervisorId,
           shiftId: current.shiftId,
+          isAdminDelegate: prevAdminDelegate,
         },
         after: {
           name: parsed.data.name,
@@ -1059,17 +1223,44 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
           departmentId: parsed.data.departmentId,
           supervisorId: parsed.data.supervisorId ?? null,
           shiftId: parsed.data.shiftId ?? null,
+          isAdminDelegate: nextIsAdminDelegate,
         },
       },
       ipAddress: session.ipAddress,
     })
+
+    if (nextIsAdminDelegate !== prevAdminDelegate) {
+      await logAudit({
+        actorUserId: session.user.id,
+        actorRole: session.user.role,
+        action: nextIsAdminDelegate
+          ? "employee.grantAdminAccess"
+          : "employee.revokeAdminAccess",
+        entityType: "employee_profile",
+        entityId: employeeId,
+        metadata: {
+          targetName: parsed.data.name,
+          targetEmail: nextEmail,
+          targetRole: parsed.data.role,
+          isAdminDelegate: nextIsAdminDelegate,
+        },
+        ipAddress: session.ipAddress,
+      })
+    }
   })
 
-  await invalidateCacheTags("employees", "shifts", "attendance", "reports")
+  await invalidateCacheTags(
+    "employees",
+    "shifts",
+    "attendance",
+    "reports",
+    "grades",
+    "audit"
+  )
   return c.json({ success: true })
 })
 
-employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
+employeeRoutes.patch("/:id/status", requireAdminAccess(), async (c) => {
   const db = requestDb(c)
   const session = c.get("sessionContext")!
   const employeeId = c.req.param("id")
@@ -1086,8 +1277,11 @@ employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
     .select({
       id: employeeProfiles.id,
       isActive: employeeProfiles.isActive,
+      role: user.role,
+      isAdminDelegate: employeeProfiles.isAdminDelegate,
     })
     .from(employeeProfiles)
+    .innerJoin(user, eq(employeeProfiles.id, user.id))
     .where(eq(employeeProfiles.id, employeeId))
     .limit(1)
 
@@ -1100,15 +1294,55 @@ employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
     return c.json(
       {
         success: false,
-        error: "You cannot deactivate your own Super Admin account.",
+        error: "You cannot deactivate your own account.",
       },
       400
     )
   }
 
+  if (
+    !isOwnerSuperAdmin(session) &&
+    (target.id === session.user.id ||
+      target.role === "super_admin" ||
+      target.isAdminDelegate)
+  ) {
+    return c.json(
+      {
+        success: false,
+        error:
+          "Only the Super Admin can change status for Super Admin or delegated admin accounts.",
+      },
+      403
+    )
+  }
+
   await db.transaction(async (tx) => {
-    await lockEmployeeManagement(tx, session.user.id)
+    const actorAuth = await lockEmployeeManagement(tx, session.user.id)
     await lockLocationEmployee(tx, employeeId)
+    const [freshTarget] = await tx
+      .select({
+        role: user.role,
+        isAdminDelegate: employeeProfiles.isAdminDelegate,
+      })
+      .from(user)
+      .innerJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
+      .where(eq(user.id, employeeId))
+      .limit(1)
+      .for("update")
+    if (!freshTarget) {
+      throw new HTTPException(404, { message: "Employee profile not found." })
+    }
+    if (
+      !actorAuth.isOwnerSuperAdmin &&
+      (employeeId === session.user.id ||
+        freshTarget.role === "super_admin" ||
+        freshTarget.isAdminDelegate)
+    ) {
+      throw new HTTPException(403, {
+        message:
+          "Only the Super Admin can change status for Super Admin or delegated admin accounts.",
+      })
+    }
     if (!parsed.data.isActive)
       await tx.delete(authSessions).where(eq(authSessions.userId, employeeId))
     if (!parsed.data.isActive)
@@ -1122,7 +1356,10 @@ employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
       )
     await tx
       .update(employeeProfiles)
-      .set({ isActive: parsed.data.isActive })
+      .set({
+        isActive: parsed.data.isActive,
+        ...(!parsed.data.isActive ? { isAdminDelegate: false } : {}),
+      })
       .where(eq(employeeProfiles.id, target.id))
     await tx
       .update(user)
@@ -1130,7 +1367,7 @@ employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
         banned: !parsed.data.isActive,
         banReason: parsed.data.isActive
           ? null
-          : "Account deactivated by Super Admin",
+          : "Account deactivated by Admin",
       })
       .where(eq(user.id, target.id))
 
@@ -1140,16 +1377,21 @@ employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
       action: "employee.toggleStatus",
       entityType: "employee_profile",
       entityId: target.id,
-      metadata: { isActive: parsed.data.isActive },
+      metadata: {
+        isActive: parsed.data.isActive,
+        ...(freshTarget.isAdminDelegate && !parsed.data.isActive
+          ? { adminAccessRevoked: true }
+          : {}),
+      },
       ipAddress: session.ipAddress,
     })
   })
 
-  await invalidateCacheTags("employees", "attendance")
+  await invalidateCacheTags("employees", "attendance", "audit")
   return c.json({ success: true })
 })
 
-employeeRoutes.delete("/:id", requireRole(["super_admin"]), async (c) => {
+employeeRoutes.delete("/:id", requireAdminAccess(), async (c) => {
   const db = requestDb(c)
   const session = c.get("sessionContext")!
   const employeeId = c.req.param("id")
@@ -1158,14 +1400,14 @@ employeeRoutes.delete("/:id", requireRole(["super_admin"]), async (c) => {
     return c.json(
       {
         success: false,
-        error: "You cannot delete your own Super Admin account.",
+        error: "You cannot delete your own account.",
       },
       400
     )
   }
 
   await db.transaction(async (tx) => {
-    await lockEmployeeManagement(tx, session.user.id)
+    const actorAuth = await lockEmployeeManagement(tx, session.user.id)
     await lockLocationEmployee(tx, employeeId)
 
     const [target] = await tx
@@ -1174,6 +1416,7 @@ employeeRoutes.delete("/:id", requireRole(["super_admin"]), async (c) => {
         employeeCode: employeeProfiles.employeeCode,
         departmentId: employeeProfiles.departmentId,
         jobTitle: employeeProfiles.jobTitle,
+        isAdminDelegate: employeeProfiles.isAdminDelegate,
         name: user.name,
         email: user.email,
         role: user.role,
@@ -1186,6 +1429,16 @@ employeeRoutes.delete("/:id", requireRole(["super_admin"]), async (c) => {
 
     if (!target) {
       throw new HTTPException(404, { message: "Employee account not found." })
+    }
+
+    if (
+      !actorAuth.isOwnerSuperAdmin &&
+      (target.role === "super_admin" || target.isAdminDelegate)
+    ) {
+      throw new HTTPException(403, {
+        message:
+          "Only the Super Admin can delete Super Admin or delegated admin accounts.",
+      })
     }
 
     if (target.role === "super_admin") {
@@ -1315,7 +1568,7 @@ const resetPasswordBodySchema = z
 
 employeeRoutes.post(
   "/:id/activation",
-  requireRole(["super_admin"]),
+  requireAdminAccess(),
   async (c) => {
     const actor = c.get("sessionContext")!,
       id = c.req.param("id")
@@ -1340,16 +1593,31 @@ employeeRoutes.post(
       hash = await hashPassword(secret),
       expiresAt = activationExpiry()
     await db.transaction(async (tx) => {
-      await lockEmployeeManagement(tx, actor.user.id)
+      const actorAuth = await lockEmployeeManagement(tx, actor.user.id)
       await lockLocationEmployee(tx, id)
       const [person] = await tx
-        .select({ id: user.id, banned: user.banned })
+        .select({
+          id: user.id,
+          banned: user.banned,
+          role: user.role,
+          isAdminDelegate: employeeProfiles.isAdminDelegate,
+        })
         .from(user)
+        .leftJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
         .where(eq(user.id, id))
         .limit(1)
         .for("update")
       if (!person || person.banned)
         throw new HTTPException(404, { message: "Active employee not found." })
+      if (
+        !actorAuth.isOwnerSuperAdmin &&
+        (person.role === "super_admin" || Boolean(person.isAdminDelegate))
+      ) {
+        throw new HTTPException(403, {
+          message:
+            "Only the Super Admin can reset passwords for Super Admin or delegated admin accounts.",
+        })
+      }
       await stopEmployeeLocations(
         tx,
         id,

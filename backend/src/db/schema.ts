@@ -92,6 +92,7 @@ export const employeeProfiles = pgTable(
     phone: varchar("phone", { length: 30 }).default("").notNull(),
     hireDate: varchar("hire_date", { length: 10 }).notNull(),
     isActive: boolean("is_active").default(true).notNull(),
+    isAdminDelegate: boolean("is_admin_delegate").default(false).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -109,6 +110,9 @@ export const employeeProfiles = pgTable(
     index("emp_supervisor_idx").on(table.supervisorId),
     index("emp_shift_idx").on(table.shiftId),
     index("emp_active_idx").on(table.isActive),
+    index("emp_admin_delegate_idx")
+      .on(table.isAdminDelegate)
+      .where(sql`${table.isAdminDelegate} = true`),
     foreignKey({
       name: "fk_emp_supervisor",
       columns: [table.supervisorId],

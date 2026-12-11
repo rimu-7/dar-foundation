@@ -70,7 +70,15 @@ import * as React from "react"
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const
 type Weekday = (typeof WEEKDAYS)[number]
 
-export function ShiftsView({ data }: { data: ShiftsData }) {
+export function ShiftsView({
+  data,
+  viewerId,
+  isOwnerSuperAdmin = true,
+}: {
+  data: ShiftsData
+  viewerId?: string
+  isOwnerSuperAdmin?: boolean
+}) {
   const [isPending, startTransition] = React.useTransition()
   const [feedback, setFeedback] = React.useState<{
     type: "success" | "error"
@@ -290,16 +298,24 @@ export function ShiftsView({ data }: { data: ShiftsData }) {
                       </FieldLabel>
                       <div className="max-h-60 space-y-2 overflow-y-auto rounded-lg border border-border p-3">
                         {data.employees.map((emp) => {
+                          const isSelfRestricted =
+                            !isOwnerSuperAdmin && emp.profileId === viewerId
                           const checked = selectedEmpIds.includes(emp.profileId)
                           return (
                             <label
                               key={emp.profileId}
-                              className="flex cursor-pointer items-center justify-between gap-2 text-sm"
+                              className={`flex items-center justify-between gap-2 text-sm ${
+                                isSelfRestricted
+                                  ? "cursor-not-allowed opacity-60"
+                                  : "cursor-pointer"
+                              }`}
                             >
                               <div className="flex items-center gap-2">
                                 <Checkbox
                                   checked={checked}
+                                  disabled={isSelfRestricted}
                                   onCheckedChange={(val) => {
+                                    if (isSelfRestricted) return
                                     setSelectedEmpIds((prev) =>
                                       val
                                         ? [...prev, emp.profileId]
@@ -314,7 +330,10 @@ export function ShiftsView({ data }: { data: ShiftsData }) {
                                   image={emp.image}
                                   size="xs"
                                 />
-                                <span>{emp.name}</span>
+                                <span>
+                                  {emp.name}
+                                  {isSelfRestricted ? " (You)" : ""}
+                                </span>
                               </div>
                               <span className="text-xs text-muted-foreground">
                                 {emp.shiftName ?? "Unassigned"}

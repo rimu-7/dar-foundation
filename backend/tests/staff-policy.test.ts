@@ -10,20 +10,27 @@ import {
   type VerifiedSessionContext,
 } from "../src/middleware/auth.js"
 import { attendanceRoutes } from "../src/routes/attendance.js"
+import { auditRoutes } from "../src/routes/audit.js"
 import { departmentRoutes } from "../src/routes/departments.js"
 import { employeeRoutes } from "../src/routes/employees.js"
 import { adminLocationRoutes } from "../src/routes/locations.js"
 import { reportRoutes } from "../src/routes/reports.js"
+import { shiftRoutes } from "../src/routes/shifts.js"
 import { taskRoutes } from "../src/routes/tasks.js"
 import { leaveRoutes } from "../src/routes/leave.js"
 
-function session(role: AppRole): VerifiedSessionContext {
+function session(
+  role: AppRole,
+  isAdminDelegate = false
+): VerifiedSessionContext {
+  const delegate = role === "supervisor" && isAdminDelegate
   return {
     user: {
       id: "viewer",
       name: "Test Viewer",
       email: "viewer@example.test",
       role,
+      hasAdminAccess: role === "super_admin" || delegate,
       mustChangePassword: false,
       banned: false,
       image: null,
@@ -43,6 +50,7 @@ function session(role: AppRole): VerifiedSessionContext {
       phone: "",
       hireDate: "2026-12-04",
       isActive: true,
+      isAdminDelegate: delegate,
     },
     rankingsPublished: false,
     ipAddress: null,
@@ -52,14 +60,17 @@ function session(role: AppRole): VerifiedSessionContext {
 const app = new Hono<AppBindings>()
 app.use("*", async (c, next) => {
   const role = c.req.header("x-test-role") as AppRole | undefined
-  c.set("sessionContext", role ? session(role) : null)
+  const isDelegate = c.req.header("x-test-admin-delegate") === "true"
+  c.set("sessionContext", role ? session(role, isDelegate) : null)
   await next()
 })
 app.route("/attendance", attendanceRoutes)
+app.route("/audit", auditRoutes)
 app.route("/departments", departmentRoutes)
 app.route("/employees", employeeRoutes)
 app.route("/admin/locations", adminLocationRoutes)
 app.route("/reports", reportRoutes)
+app.route("/shifts", shiftRoutes)
 app.route("/leave", leaveRoutes)
 app.route("/tasks", taskRoutes)
 
@@ -164,6 +175,52 @@ test("supervisors cannot force-stop or trim location sessions while employees ca
 
   const anonDept = await app.request("/departments/dept-gen-ops-001")
   assert.equal(anonDept.status, 401)
+})
+
+test("delegated admin supervisors retain staff workflows, gain org-wide grading and admin routes, and cannot modify their own shift", async () => {
+  const dialect = new PgDialect()
+  const delegatedGradeQuery = dialect.sqlToQuery(
+    buildScopedProfileCondition(session("supervisor", true), {
+      teamOnlyForSupervisor: true,
+    })
+  )
+  assert.doesNotMatch(delegatedGradeQuery.sql, /"supervisor_id"/)
+
+  const staffCheckIn = await app.request("/attendance/check-in", {
+    method: "POST",
+    headers: {
+      "x-test-role": "supervisor",
+      "x-test-admin-delegate": "true",
+      "Content-Type": "application/json",
+    },
+    body: "{}",
+  })
+  assert.equal(staffCheckIn.status, 400)
+
+  const regSupAudit = await app.request("/audit", {
+    headers: { "x-test-role": "supervisor" },
+  })
+  assert.equal(regSupAudit.status, 403)
+
+  const delegateDeptValidation = await app.request("/departments", {
+    method: "POST",
+    headers: {
+      "x-test-role": "supervisor",
+      "x-test-admin-delegate": "true",
+      "Content-Type": "application/json",
+    },
+    body: "{}",
+  })
+  assert.equal(delegateDeptValidation.status, 400)
+
+  const delegateSelfDelete = await app.request("/employees/viewer", {
+    method: "DELETE",
+    headers: {
+      "x-test-role": "supervisor",
+      "x-test-admin-delegate": "true",
+    },
+  })
+  assert.equal(delegateSelfDelete.status, 400)
 })
 
 after(async () => {

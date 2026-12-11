@@ -8,7 +8,11 @@ import {
   type db,
 } from "../db/index.js"
 export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
-export async function lockEmployeeManagement(tx: Transaction, actorId: string) {
+export async function lockEmployeeManagement(
+  tx: Transaction,
+  actorId: string,
+  options?: { ownerOnly?: boolean }
+) {
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended('employee-management',0))`
   )
@@ -18,20 +22,36 @@ export async function lockEmployeeManagement(tx: Transaction, actorId: string) {
       banned: user.banned,
       mustChange: user.mustChangePassword,
       active: employeeProfiles.isActive,
+      isAdminDelegate: employeeProfiles.isAdminDelegate,
     })
     .from(user)
     .innerJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
     .where(eq(user.id, actorId))
     .limit(1)
     .for("share")
+  const isOwnerSuperAdmin = actor?.role === "super_admin"
+  const isDelegatedAdmin =
+    actor?.role === "supervisor" && Boolean(actor.isAdminDelegate)
+  const allowed = options?.ownerOnly
+    ? isOwnerSuperAdmin
+    : isOwnerSuperAdmin || isDelegatedAdmin
   if (
     !actor ||
     actor.banned ||
     actor.mustChange ||
     !actor.active ||
-    actor.role !== "super_admin"
+    !allowed
   )
-    throw new HTTPException(403, { message: "Active Super Admin required." })
+    throw new HTTPException(403, {
+      message: options?.ownerOnly
+        ? "Active Super Admin required."
+        : "Active Admin access required.",
+    })
+  return {
+    role: actor.role,
+    isOwnerSuperAdmin,
+    isDelegatedAdmin,
+  }
 }
 export async function validateEmployeeReferences(
   tx: Transaction,

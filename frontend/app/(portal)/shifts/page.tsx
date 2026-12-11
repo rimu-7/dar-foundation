@@ -9,6 +9,12 @@ export default async function Page({ searchParams }: PageProps) {
   ])
   if (result.error)
     return <PortalReadFailure error={result.error} pathname={"/shifts"} />
-  const { data } = result
-  return <ShiftsView data={data} />
+  const { data, session } = result
+  return (
+    <ShiftsView
+      data={data}
+      viewerId={session.user.id}
+      isOwnerSuperAdmin={session.user.role === "super_admin"}
+    />
+  )
 }

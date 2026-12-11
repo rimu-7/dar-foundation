@@ -6,6 +6,7 @@ import {
   loadRankings,
   rankingTab,
 } from "@/lib/api/server-loaders"
+import { hasAdminAccess } from "@/lib/permissions"
 export default async function Page({ searchParams }: PageProps) {
   const result = await loadPortalPage("/rankings", searchParams, loadRankings)
   if (result.error)
@@ -15,6 +16,7 @@ export default async function Page({ searchParams }: PageProps) {
     <RankingsView
       key={session.user.id + ":" + session.user.role}
       role={session.user.role}
+      hasAdminAccess={hasAdminAccess(session.user, session.profile)}
       data={data}
       initialTab={rankingTab(params.get("tab"))}
       selection={{

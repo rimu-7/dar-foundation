@@ -169,7 +169,8 @@ const emptySubscribe = () => () => {}
 
 function getPortalRouteMeta(
   pathname: string,
-  role: AppRole
+  role: AppRole,
+  hasAdminAccess = false
 ): { title: string; subtitle: string } {
   if (pathname.startsWith("/audit")) {
     return {
@@ -251,9 +252,11 @@ function getPortalRouteMeta(
   if (pathname.startsWith("/employees")) {
     return {
       title:
-        role === "supervisor" ? "Employee Directory" : "Employee Management",
+        role === "supervisor" && !hasAdminAccess
+          ? "Employee Directory"
+          : "Employee Management",
       subtitle:
-        role === "supervisor"
+        role === "supervisor" && !hasAdminAccess
           ? "View every employee's contact details, department, assigned shift, and 360° profile."
           : "Register staff, manage roles and departments, and assign supervisors and shifts.",
     }
@@ -383,6 +386,7 @@ export function AppShell({
     name: string
     email: string
     role: AppRole
+    hasAdminAccess?: boolean
     jobTitle?: string | null
     image?: string | null
   }
@@ -396,7 +400,11 @@ export function AppShell({
   const auth = useAuth()
   const router = useRouter()
   const pathname = usePathname()
-  const routeMeta = getPortalRouteMeta(pathname, user.role)
+  const isDelegatedAdmin =
+    user.role === "supervisor" &&
+    Boolean(user.hasAdminAccess || auth.data?.user.hasAdminAccess)
+  const userHasAdminAccess = user.role === "super_admin" || isDelegatedAdmin
+  const routeMeta = getPortalRouteMeta(pathname, user.role, userHasAdminAccess)
   const resolvedPageTitle = pageTitle ?? routeMeta.title
   const resolvedPageSubtitle = pageSubtitle ?? routeMeta.subtitle
   const { resolvedTheme, setTheme } = useTheme()
@@ -431,8 +439,10 @@ export function AppShell({
     return () => clearInterval(timer)
   }, [])
 
-  const visibleNavItems = NAV_ITEMS.filter((item) =>
-    item.roles.includes(user.role)
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) =>
+      item.roles.includes(user.role) ||
+      (userHasAdminAccess && item.roles.includes("super_admin"))
   )
   void initialRankingsPublished
 
@@ -643,7 +653,7 @@ export function AppShell({
             </Tooltip>
 
             <Badge variant="secondary" className="hidden lg:inline-flex">
-              {ROLE_LABELS[user.role]}
+              {isDelegatedAdmin ? "Supervisor · Admin" : ROLE_LABELS[user.role]}
             </Badge>
 
             <NotificationsMenu userId={user.id} />

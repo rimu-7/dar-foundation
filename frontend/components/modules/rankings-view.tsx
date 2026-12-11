@@ -381,19 +381,21 @@ function RunningMonthCookingCard({
 
 export function RankingsView({
   role,
+  hasAdminAccess = false,
   initialTab = "archive",
   data,
   isLoading = false,
   selection,
 }: {
   role: AppRole
+  hasAdminAccess?: boolean
   initialTab?: "archive" | "daily" | "month" | "week"
   isLoading?: boolean
   selection?: { day: string; period: string; dailyWindow: string }
   data: RankingsData
 }) {
   const router = useRouter()
-  const isAdmin = role === "super_admin"
+  const isAdmin = role === "super_admin" || Boolean(hasAdminAccess)
   const isSupervisor = role === "supervisor"
   const canViewTeamRankings = isAdmin || isSupervisor
   const activeTab = canViewTeamRankings ? initialTab : "archive"

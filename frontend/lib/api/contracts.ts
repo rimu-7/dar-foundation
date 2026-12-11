@@ -137,6 +137,9 @@ const contracts = {
         role: z.string(),
         banned: z.union([z.literal(false), z.literal(true)]),
         isActive: z.union([z.literal(false), z.literal(true)]),
+        isAdminDelegate: z
+          .union([z.literal(false), z.literal(true)])
+          .optional(),
         departmentId: z.string(),
         departmentName: z.string(),
         departmentCode: z.string(),
@@ -1290,6 +1293,7 @@ const contracts = {
       role: z.string(),
       banned: z.union([z.literal(false), z.literal(true)]),
       isActive: z.union([z.literal(false), z.literal(true)]),
+      isAdminDelegate: z.union([z.literal(false), z.literal(true)]).optional(),
       departmentId: z.string(),
       departmentName: z.string(),
       departmentCode: z.string(),
@@ -1389,6 +1393,7 @@ const contracts = {
         z.literal("super_admin"),
         z.literal("supervisor"),
       ]),
+      hasAdminAccess: z.union([z.literal(false), z.literal(true)]).optional(),
       image: z.union([z.null(), z.string()]),
       banned: z.union([z.literal(false), z.literal(true)]),
       mustChangePassword: z.union([z.literal(false), z.literal(true)]),
@@ -1410,6 +1415,9 @@ const contracts = {
         phone: z.string(),
         hireDate: z.string(),
         isActive: z.union([z.literal(false), z.literal(true)]),
+        isAdminDelegate: z
+          .union([z.literal(false), z.literal(true)])
+          .optional(),
       }),
     ]),
     rankingsPublished: z.union([z.literal(false), z.literal(true)]),

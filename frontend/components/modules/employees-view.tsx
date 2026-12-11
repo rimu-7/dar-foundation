@@ -79,6 +79,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import {
   createDepartment,
@@ -110,6 +111,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserPlus,
@@ -124,22 +126,33 @@ import * as React from "react"
 export function EmployeesView({
   currentUserId,
   viewerRole = "super_admin",
+  viewerHasAdminAccess,
   todayEat,
   data,
   rowHeaders,
   initialEditId,
 }: EmployeesViewProps & {
   viewerRole?: AppRole
+  viewerHasAdminAccess?: boolean
   rowHeaders: Record<string, React.ReactNode>
   initialEditId?: string | null
 }) {
-  const isSuperAdmin = viewerRole === "super_admin"
-  const [initialEdit] = React.useState<ScopedEmployeeItem | null>(() =>
-    isSuperAdmin && initialEditId
-      ? (data.employees.find((emp) => emp.profileId === initialEditId) ??
-        null)
-      : null
-  )
+  const isOwnerSuperAdmin = viewerRole === "super_admin"
+  const canManage = isOwnerSuperAdmin || Boolean(viewerHasAdminAccess)
+  const [initialEdit] = React.useState<ScopedEmployeeItem | null>(() => {
+    if (!canManage || !initialEditId) return null
+    const found = data.employees.find((emp) => emp.profileId === initialEditId)
+    if (!found) return null
+    if (
+      !isOwnerSuperAdmin &&
+      (found.userId === currentUserId ||
+        found.role === "super_admin" ||
+        found.isAdminDelegate)
+    ) {
+      return null
+    }
+    return found
+  })
   const router = useRouter()
   const queryClient = useQueryClient()
   const [isPending, startTransition] = React.useTransition()
@@ -152,7 +165,7 @@ export function EmployeesView({
   const { data: resetRequests = [] } = useQuery({
     queryKey: ["password-reset-requests"],
     queryFn: fetchPasswordResetRequests,
-    enabled: isSuperAdmin,
+    enabled: canManage,
     staleTime: 15_000,
   })
   const [isNavPending, startNavTransition] = React.useTransition()
@@ -245,6 +258,9 @@ export function EmployeesView({
   const [editHireDate, setEditHireDate] = React.useState(
     initialEdit?.hireDate ?? ""
   )
+  const [editIsAdminDelegate, setEditIsAdminDelegate] = React.useState(
+    Boolean(initialEdit?.role === "supervisor" && initialEdit?.isAdminDelegate)
+  )
 
   // Department modal state
   const [deptOpen, setDeptOpen] = React.useState(false)
@@ -268,6 +284,9 @@ export function EmployeesView({
     setEditSupId(emp.supervisorId ?? "none")
     setEditShiftId(emp.shiftId ?? "none")
     setEditHireDate(emp.hireDate)
+    setEditIsAdminDelegate(
+      emp.role === "supervisor" && Boolean(emp.isAdminDelegate)
+    )
   }
 
   function handleRegisterSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -346,6 +365,12 @@ export function EmployeesView({
         supervisorId: editSupId === "none" ? null : editSupId,
         shiftId: editShiftId === "none" ? null : editShiftId,
         hireDate: editHireDate,
+        ...(isOwnerSuperAdmin
+          ? {
+              isAdminDelegate:
+                editRole === "supervisor" ? editIsAdminDelegate : false,
+            }
+          : {}),
       })
       if (!res.success) {
         setModalError(res.error)
@@ -640,7 +665,7 @@ export function EmployeesView({
           router.refresh()
         }}
       />
-      {isSuperAdmin && resetRequests.length > 0 && (
+      {canManage && resetRequests.length > 0 && (
         <Card className="border-amber-500/40 bg-amber-500/5 shadow-xs">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
@@ -762,12 +787,12 @@ export function EmployeesView({
               Staff Directory ({totalDirectoryCount})
             </CardTitle>
             <CardDescription>
-              {isSuperAdmin
+              {canManage
                 ? "Register new staff with sequential DCF IDs, assign supervisors and shifts, or manage accounts."
                 : "Browse staff profiles, departments, shifts, and contact details across the organization."}
             </CardDescription>
           </div>
-          {isSuperAdmin && (
+          {canManage && (
           <div className="flex flex-wrap items-center gap-2">
             <Dialog
               open={deptOpen}
@@ -981,7 +1006,29 @@ export function EmployeesView({
                           rows={2}
                         />
                       </Field>
-                      <DialogFooter>
+                      {isOwnerSuperAdmin && editRole === "supervisor" && (
+                    <div className="flex items-start justify-between gap-4 rounded-lg border border-primary/25 bg-primary/5 p-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                          <ShieldCheck className="size-4 text-primary" />
+                          <span>Grant admin access</span>
+                        </div>
+                        <FieldDescription className="text-xs">
+                          Lets this supervisor manage employees, shifts,
+                          departments, org-wide grading, rankings, and audit
+                          logs while keeping their supervisor duties. They
+                          cannot modify Super Admin or other admin accounts, or
+                          their own records.
+                        </FieldDescription>
+                      </div>
+                      <Switch
+                        checked={editIsAdminDelegate}
+                        onCheckedChange={setEditIsAdminDelegate}
+                        aria-label="Grant admin access"
+                      />
+                    </div>
+                  )}
+                  <DialogFooter>
                         <Button type="submit" size="sm" disabled={isPending}>
                           {isPending ? (
                             <Spinner />
@@ -1263,7 +1310,29 @@ export function EmployeesView({
                         </Select>
                       </Field>
                     </div>
-                    <DialogFooter>
+                    {isOwnerSuperAdmin && editRole === "supervisor" && (
+                    <div className="flex items-start justify-between gap-4 rounded-lg border border-primary/25 bg-primary/5 p-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                          <ShieldCheck className="size-4 text-primary" />
+                          <span>Grant admin access</span>
+                        </div>
+                        <FieldDescription className="text-xs">
+                          Lets this supervisor manage employees, shifts,
+                          departments, org-wide grading, rankings, and audit
+                          logs while keeping their supervisor duties. They
+                          cannot modify Super Admin or other admin accounts, or
+                          their own records.
+                        </FieldDescription>
+                      </div>
+                      <Switch
+                        checked={editIsAdminDelegate}
+                        onCheckedChange={setEditIsAdminDelegate}
+                        aria-label="Grant admin access"
+                      />
+                    </div>
+                  )}
+                  <DialogFooter>
                       <Button type="submit" disabled={isPending}>
                         {isPending ? <Spinner /> : <Plus />}
                         <span>
@@ -1504,6 +1573,12 @@ export function EmployeesView({
             >
               {filtered.map((emp) => {
                 const isSelf = emp.userId === currentUserId
+                const canManageRow =
+                  canManage &&
+                  (isOwnerSuperAdmin ||
+                    (!isSelf &&
+                      emp.role !== "super_admin" &&
+                      !emp.isAdminDelegate))
                 const isRowToggling = togglingId === emp.profileId
                 const effectiveActive = emp.isActive && !emp.banned
                 return (
@@ -1610,7 +1685,7 @@ export function EmployeesView({
                             <UserCheck />
                             <span>View Full Profile</span>
                           </Button>
-                          {isSuperAdmin && (
+                          {canManageRow && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -1624,7 +1699,7 @@ export function EmployeesView({
                               <span>Edit Details</span>
                             </Button>
                           )}
-                          {isSuperAdmin &&
+                          {canManageRow &&
                             !isSelf &&
                             emp.role !== "super_admin" && (
                             <Button
@@ -1644,7 +1719,7 @@ export function EmployeesView({
                               <span>Reset password</span>
                             </Button>
                           )}
-                          {isSuperAdmin && !isSelf && (
+                          {canManageRow && !isSelf && (
                             <>
                               <Button
                                 size="sm"
@@ -1991,9 +2066,11 @@ export function EmployeesView({
                         <SelectContent>
                           <SelectItem value="employee">Employee</SelectItem>
                           <SelectItem value="supervisor">Supervisor</SelectItem>
-                          <SelectItem value="super_admin">
-                            Super Admin
-                          </SelectItem>
+                          {isOwnerSuperAdmin && (
+                            <SelectItem value="super_admin">
+                              Super Admin
+                            </SelectItem>
+                          )}
                         </SelectContent>
                       </Select>
                     </Field>
@@ -2078,6 +2155,28 @@ export function EmployeesView({
                       </Select>
                     </Field>
                   </div>
+                  {isOwnerSuperAdmin && editRole === "supervisor" && (
+                    <div className="flex items-start justify-between gap-4 rounded-lg border border-primary/25 bg-primary/5 p-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                          <ShieldCheck className="size-4 text-primary" />
+                          <span>Grant admin access</span>
+                        </div>
+                        <FieldDescription className="text-xs">
+                          Lets this supervisor manage employees, shifts,
+                          departments, org-wide grading, rankings, and audit
+                          logs while keeping their supervisor duties. They
+                          cannot modify Super Admin or other admin accounts, or
+                          their own records.
+                        </FieldDescription>
+                      </div>
+                      <Switch
+                        checked={editIsAdminDelegate}
+                        onCheckedChange={setEditIsAdminDelegate}
+                        aria-label="Grant admin access"
+                      />
+                    </div>
+                  )}
                   <DialogFooter>
                     <Button type="submit" disabled={isPending}>
                       {isPending && <Spinner />}

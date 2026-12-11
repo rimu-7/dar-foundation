@@ -10,8 +10,8 @@ import { logAudit } from "../lib/audit.js"
 import { cachedQuery, invalidateCacheTags } from "../lib/cache.js"
 import {
   type AppBindings,
+  requireAdminAccess,
   requireAuth,
-  requireRole,
 } from "../middleware/auth.js"
 
 const createDepartmentSchema = z.object({
@@ -149,7 +149,7 @@ departmentRoutes.get("/:id", requireAuth(), async (c) => {
   return c.json({ department: cached.data })
 })
 
-departmentRoutes.post("/", requireRole(["super_admin"]), async (c) => {
+departmentRoutes.post("/", requireAdminAccess(), async (c) => {
   const db = requestDb(c)
   const session = c.get("sessionContext")!
   const body = await c.req.json().catch(() => null)
@@ -203,7 +203,7 @@ departmentRoutes.post("/", requireRole(["super_admin"]), async (c) => {
   return c.json({ success: true, data: { id } }, 201)
 })
 
-departmentRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
+departmentRoutes.patch("/:id", requireAdminAccess(), async (c) => {
   const db = requestDb(c)
   const session = c.get("sessionContext")!
   const departmentId = c.req.param("id")

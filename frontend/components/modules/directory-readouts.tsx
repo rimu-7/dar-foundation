@@ -63,9 +63,13 @@ export function employeeReadouts(data: EmployeesData, currentUserId: string) {
           />
         }
       >
-        <Badge variant="outline">
-          {ROLE_LABELS[emp.role as AppRole] ?? emp.role}
-        </Badge>
+        {emp.role === "supervisor" && emp.isAdminDelegate ? (
+          <Badge variant="default">Supervisor · Admin</Badge>
+        ) : (
+          <Badge variant="outline">
+            {ROLE_LABELS[emp.role as AppRole] ?? emp.role}
+          </Badge>
+        )}
         <Badge variant="outline">{emp.departmentCode}</Badge>
         <Status value={emp.isActive && !emp.banned ? "active" : "inactive"} />
       </Row>,

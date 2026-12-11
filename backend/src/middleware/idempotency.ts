@@ -9,7 +9,7 @@ import { eq, sql } from "drizzle-orm"
 import { db, requestIdempotency } from "../db/index.js"
 import { env } from "../lib/env.js"
 import type { AppBindings } from "./auth.js"
-import { accountPolicyError } from "./auth.js"
+import { accountPolicyError, hasAdminAccess } from "./auth.js"
 import { invalidateCacheTags } from "../lib/cache.js"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -75,13 +75,12 @@ export const idempotency: MiddlewareHandler<AppBindings> = async (c, next) => {
   const failure = accountPolicyError(session)
   if (failure)
     return c.json({ error: failure.error, code: failure.code }, failure.status)
-  const allowed = c.req.path.endsWith("/leave")
-    ? ["employee", "supervisor"]
+  const isAllowed = c.req.path.endsWith("/leave")
+    ? session.user.role === "employee" || session.user.role === "supervisor"
     : c.req.path.endsWith("/tasks") || c.req.path.endsWith("/grading")
-      ? ["super_admin", "supervisor"]
-      : ["super_admin"]
-  if (!allowed.includes(session.user.role))
-    return c.json({ error: "Forbidden" }, 403)
+      ? session.user.role === "super_admin" || session.user.role === "supervisor"
+      : hasAdminAccess(session)
+  if (!isAllowed) return c.json({ error: "Forbidden" }, 403)
   const key = digest(`${actor}:${c.req.method}:${c.req.path}:${supplied}`)
   const requestHash = digest(await c.req.raw.clone().text())
   try {

@@ -31,6 +31,7 @@ import { computeLetterGrade, getEatDateString } from "../lib/timezone.js"
 import {
   type AppBindings,
   type VerifiedSessionContext,
+  hasAdminAccess,
   requireRole,
 } from "../middleware/auth.js"
 
@@ -45,6 +46,7 @@ async function assertGradeAuthority(
       banned: user.banned,
       mustChange: user.mustChangePassword,
       active: employeeProfiles.isActive,
+      isAdminDelegate: employeeProfiles.isAdminDelegate,
     })
     .from(user)
     .innerJoin(employeeProfiles, eq(user.id, employeeProfiles.id))
@@ -61,6 +63,9 @@ async function assertGradeAuthority(
     throw new HTTPException(403, {
       message: "Your grading permissions changed. Refresh and try again.",
     })
+  const actorHasAdminAccess =
+    actor.role === "super_admin" ||
+    (actor.role === "supervisor" && Boolean(actor.isAdminDelegate))
   const [target] = await tx
     .select({
       supervisorId: employeeProfiles.supervisorId,
@@ -79,7 +84,9 @@ async function assertGradeAuthority(
     target.banned ||
     !["employee", "supervisor"].includes(target.role) ||
     employeeId === session.user.id ||
-    (actor.role === "supervisor" && target.supervisorId !== session.user.id)
+    (!actorHasAdminAccess &&
+      actor.role === "supervisor" &&
+      target.supervisorId !== session.user.id)
   )
     throw new HTTPException(403, {
       message: "This employee is outside your grading scope.",
@@ -133,7 +140,7 @@ gradingRoutes.get(
 
     const cached = await cachedQuery(
       {
-        key: `grading:pg:v1:${session.user.role}:${session.user.id}:${evaluationDate}:${JSON.stringify(q)}`,
+        key: `grading:pg:v2:${session.user.role}:${hasAdminAccess(session) ? "admin" : "std"}:${session.user.id}:${evaluationDate}:${JSON.stringify(q)}`,
         tags: ["grades", "reports", "attendance", "employees", "leave"],
         ttlSeconds: 120,
       },
@@ -378,6 +385,7 @@ gradingRoutes.post(
     }
 
     if (
+      !hasAdminAccess(session) &&
       session.user.role === "supervisor" &&
       target.supervisorId !== session.profile.id
     ) {
@@ -577,7 +585,18 @@ gradingRoutes.post(
       )
     }
 
+    if (target.id === session.profile?.id) {
+      return c.json(
+        {
+          success: false,
+          error: "Evaluators cannot reset their own performance grade.",
+        },
+        400
+      )
+    }
+
     if (
+      !hasAdminAccess(session) &&
       session.user.role === "supervisor" &&
       target.supervisorId !== session.profile?.id
     ) {

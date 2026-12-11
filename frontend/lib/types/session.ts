@@ -8,6 +8,7 @@ export interface PortalSession {
     name: string
     email: string
     role: AppRole
+    hasAdminAccess?: boolean
     image: string | null
     banned: boolean
     mustChangePassword: boolean
@@ -27,6 +28,7 @@ export interface PortalSession {
     phone: string
     hireDate: string
     isActive: boolean
+    isAdminDelegate?: boolean
   } | null
   rankingsPublished: boolean
   requiresCheckIn?: boolean

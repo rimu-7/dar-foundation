@@ -28,6 +28,7 @@ export async function jobActor(job: Job) {
       banned: user.banned,
       mustChangePassword: user.mustChangePassword,
       active: employeeProfiles.isActive,
+      isAdminDelegate: employeeProfiles.isAdminDelegate,
     })
     .from(user)
     .innerJoin(employeeProfiles, eq(user.id, employeeProfiles.id))
@@ -45,7 +46,14 @@ export async function jobActor(job: Job) {
     )
   }
   authorizeJobActor(actor.role ?? "")
-  return { ...actor, role: actor.role === "admin" ? "super_admin" : actor.role }
+  const normalizedRole = actor.role === "admin" ? "super_admin" : actor.role
+  return {
+    ...actor,
+    role: normalizedRole,
+    hasAdminAccess:
+      normalizedRole === "super_admin" ||
+      (normalizedRole === "supervisor" && Boolean(actor.isAdminDelegate)),
+  }
 }
 
 export async function exportScopeSignature(_supervisorId?: string) {

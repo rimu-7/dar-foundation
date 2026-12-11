@@ -19,6 +19,7 @@ export interface VerifiedSessionContext {
     name: string
     email: string
     role: AppRole
+    hasAdminAccess: boolean
     mustChangePassword: boolean
     banned: boolean
     image: string | null
@@ -38,9 +39,31 @@ export interface VerifiedSessionContext {
     phone: string
     hireDate: string
     isActive: boolean
+    isAdminDelegate: boolean
   } | null
   rankingsPublished: boolean
   ipAddress: string | null
+}
+
+export function isOwnerSuperAdmin(
+  session: VerifiedSessionContext | null | undefined
+): boolean {
+  return session?.user.role === "super_admin"
+}
+
+export function isDelegatedAdmin(
+  session: VerifiedSessionContext | null | undefined
+): boolean {
+  return (
+    session?.user.role === "supervisor" &&
+    Boolean(session.profile?.isAdminDelegate)
+  )
+}
+
+export function hasAdminAccess(
+  session: VerifiedSessionContext | null | undefined
+): boolean {
+  return isOwnerSuperAdmin(session) || isDelegatedAdmin(session)
 }
 
 export interface AppBindings {
@@ -131,9 +154,12 @@ export const attachSession: MiddlewareHandler<AppBindings> = async (
   }
   const role: AppRole = rawRole
   const p = row.profile
+  const isAdminDelegate =
+    role === "supervisor" && Boolean(p?.isActive) && Boolean(p?.isAdminDelegate)
   const profile = p
     ? {
         ...p,
+        isAdminDelegate,
         shiftStartTime: row.shift?.startTime ?? null,
         shiftEndTime: row.shift?.endTime ?? null,
         gracePeriodMinutes: row.shift?.gracePeriodMinutes ?? 15,
@@ -148,6 +174,7 @@ export const attachSession: MiddlewareHandler<AppBindings> = async (
       name: u.name,
       email: u.email,
       role,
+      hasAdminAccess: role === "super_admin" || isAdminDelegate,
       mustChangePassword: Boolean(u.mustChangePassword),
       banned: Boolean(u.banned),
       image: u.image ?? null,
@@ -219,6 +246,21 @@ export function requireRole(
   }
 }
 
+export function requireAdminAccess(): MiddlewareHandler<AppBindings> {
+  return async (c, next) => {
+    const session = c.get("sessionContext")
+    const failure = accountPolicyError(session)
+    if (failure)
+      return c.json(
+        { error: failure.error, code: failure.code },
+        failure.status
+      )
+    if (!hasAdminAccess(session))
+      return c.json({ error: "Forbidden: Admin access required." }, 403)
+    return next()
+  }
+}
+
 export function requireCronOrAdmin(): MiddlewareHandler<AppBindings> {
   return async (c, next) => {
     const cronSecret = env.CRON_SECRET?.trim()
@@ -230,7 +272,7 @@ export function requireCronOrAdmin(): MiddlewareHandler<AppBindings> {
     }
 
     const session = c.get("sessionContext")
-    if (session?.user.role === "super_admin" && !accountPolicyError(session)) {
+    if (hasAdminAccess(session) && !accountPolicyError(session)) {
       return next()
     }
 

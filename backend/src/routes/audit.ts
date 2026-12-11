@@ -3,7 +3,7 @@ import { Hono } from "hono"
 import { auditLogs, db, user } from "../db/index.js"
 import { cachedQuery } from "../lib/cache.js"
 import { getEatDateString } from "../lib/timezone.js"
-import { type AppBindings, requireRole } from "../middleware/auth.js"
+import { type AppBindings, requireAdminAccess } from "../middleware/auth.js"
 
 type AuditActionGroup =
   | "all"
@@ -60,7 +60,7 @@ function buildGroupCondition(group: AuditActionGroup): SQL | undefined {
 
 export const auditRoutes = new Hono<AppBindings>()
 
-auditRoutes.get("/", requireRole(["super_admin"]), async (c) => {
+auditRoutes.get("/", requireAdminAccess(), async (c) => {
   const q = c.req.query()
   const todayEat = getEatDateString()
   const page = Math.max(1, Number(q.page) || 1)

@@ -8,7 +8,11 @@ import { db, employeeProfiles, shifts, user } from "../db/index.js"
 import { STAFF_ROLES } from "../lib/permissions.js"
 import { logAudit } from "../lib/audit.js"
 import { cachedQuery, invalidateCacheTags } from "../lib/cache.js"
-import { type AppBindings, requireRole } from "../middleware/auth.js"
+import {
+  type AppBindings,
+  isOwnerSuperAdmin,
+  requireAdminAccess,
+} from "../middleware/auth.js"
 
 const saveShiftSchema = z.object({
   id: z.string().optional(),
@@ -37,7 +41,7 @@ const assignShiftSchema = z.object({
 
 export const shiftRoutes = new Hono<AppBindings>()
 
-shiftRoutes.get("/", requireRole(["super_admin"]), async (c) => {
+shiftRoutes.get("/", requireAdminAccess(), async (c) => {
   const cached = await cachedQuery(
     {
       key: "shifts:pg:page:v2",
@@ -207,21 +211,21 @@ async function handleSaveShift(
   }
 }
 
-shiftRoutes.post("/", requireRole(["super_admin"]), async (c) => {
+shiftRoutes.post("/", requireAdminAccess(), async (c) => {
   const session = c.get("sessionContext")!
   const body = await c.req.json().catch(() => null)
   const result = await handleSaveShift(body, undefined, session)
   return c.json(result.body, result.status)
 })
 
-shiftRoutes.put("/:id", requireRole(["super_admin"]), async (c) => {
+shiftRoutes.put("/:id", requireAdminAccess(), async (c) => {
   const session = c.get("sessionContext")!
   const body = await c.req.json().catch(() => null)
   const result = await handleSaveShift(body, c.req.param("id"), session)
   return c.json(result.body, result.status)
 })
 
-shiftRoutes.post("/assign", requireRole(["super_admin"]), async (c) => {
+shiftRoutes.post("/assign", requireAdminAccess(), async (c) => {
   const session = c.get("sessionContext")!
   const body = await c.req.json().catch(() => null)
   const parsed = assignShiftSchema.safeParse(body)
@@ -252,6 +256,15 @@ shiftRoutes.post("/assign", requireRole(["super_admin"]), async (c) => {
   }
 
   const employeeIds = [...new Set(parsed.data.employeeIds)]
+  if (!isOwnerSuperAdmin(session) && employeeIds.includes(session.user.id)) {
+    return c.json(
+      {
+        success: false,
+        error: "Delegated admins cannot change their own shift assignment.",
+      },
+      403
+    )
+  }
   const eligibleStaff = await db
     .select({ id: employeeProfiles.id })
     .from(employeeProfiles)

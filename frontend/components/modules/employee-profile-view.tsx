@@ -35,13 +35,23 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
 
 export function EmployeeProfileView({
   data,
+  viewerId,
   viewerRole,
+  viewerHasAdminAccess,
 }: {
   data: EmployeeDetailResponse
+  viewerId?: string
   viewerRole?: AppRole
+  viewerHasAdminAccess?: boolean
 }) {
-  const canEdit = viewerRole === "super_admin"
   const profile = data.employee
+  const isOwnerSuperAdmin = viewerRole === "super_admin"
+  const canEdit =
+    isOwnerSuperAdmin ||
+    (Boolean(viewerHasAdminAccess) &&
+      profile.id !== viewerId &&
+      profile.role !== "super_admin" &&
+      !profile.isAdminDelegate)
   const attendance = data.attendanceSummary
   const grades = data.gradeSummary
   const onTimeRate = attendance.totalDays
@@ -75,11 +85,15 @@ export function EmployeeProfileView({
                 {profile.employeeCode} · {profile.jobTitle}
               </CardDescription>
               <div className="flex flex-wrap gap-2">
-                <Badge variant="outline">
-                  {isAppRole(profile.role)
-                    ? ROLE_LABELS[profile.role]
-                    : profile.role}
-                </Badge>
+                {profile.role === "supervisor" && profile.isAdminDelegate ? (
+                  <Badge variant="default">Supervisor · Admin</Badge>
+                ) : (
+                  <Badge variant="outline">
+                    {isAppRole(profile.role)
+                      ? ROLE_LABELS[profile.role]
+                      : profile.role}
+                  </Badge>
+                )}
                 <Badge
                   variant={
                     profile.isActive && !profile.banned

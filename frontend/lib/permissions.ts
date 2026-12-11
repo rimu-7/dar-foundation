@@ -17,3 +17,26 @@ export const ROLE_LABELS: Record<AppRole, string> = {
 export function isStaffRole(role: string): boolean {
   return role === "supervisor" || role === "employee"
 }
+
+export function isOwnerSuperAdmin(
+  user?: { role?: string | null } | null
+): boolean {
+  return user?.role === "super_admin"
+}
+
+export function isDelegatedAdmin(
+  user?: { role?: string | null; hasAdminAccess?: boolean | null } | null,
+  profile?: { isAdminDelegate?: boolean | null } | null
+): boolean {
+  return (
+    user?.role === "supervisor" &&
+    Boolean(user.hasAdminAccess || profile?.isAdminDelegate)
+  )
+}
+
+export function hasAdminAccess(
+  user?: { role?: string | null; hasAdminAccess?: boolean | null } | null,
+  profile?: { isAdminDelegate?: boolean | null } | null
+): boolean {
+  return isOwnerSuperAdmin(user) || isDelegatedAdmin(user, profile)
+}

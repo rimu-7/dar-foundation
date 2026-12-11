@@ -24,8 +24,8 @@ import {
 } from "../lib/timezone.js"
 import {
   type AppBindings,
+  requireAdminAccess,
   requireAuth,
-  requireRole,
 } from "../middleware/auth.js"
 
 const generateArchiveSchema = z.object({
@@ -230,7 +230,7 @@ rankingRoutes.get("/", requireAuth(), async (c) => {
   return c.json(cached.data)
 })
 
-rankingRoutes.post("/archives", requireRole(["super_admin"]), async (c) => {
+rankingRoutes.post("/archives", requireAdminAccess(), async (c) => {
   const session = c.get("sessionContext")!
   const body = await c.req.json().catch(() => null)
   const parsed = generateArchiveSchema.safeParse(body)
@@ -255,7 +255,7 @@ rankingRoutes.post("/archives", requireRole(["super_admin"]), async (c) => {
   return c.json({ success: true, data: { job: publicJob(job) } }, 202)
 })
 
-rankingRoutes.patch("/publish", requireRole(["super_admin"]), async (c) => {
+rankingRoutes.patch("/publish", requireAdminAccess(), async (c) => {
   const session = c.get("sessionContext")!
   const body = await c.req.json().catch(() => null)
   const parsed = togglePublishSchema.safeParse(body)
