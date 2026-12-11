@@ -26,13 +26,16 @@ export async function dailyDirectory(
     gradeMode?: string
     employeeId?: string
     recent?: boolean
+    teamOnlyForSupervisor?: boolean
   } = {}
 ) {
   const onLeave = sql`EXISTS (SELECT 1 FROM leave_requests l WHERE l.employee_id=${p.id} AND l.status='approved' AND l.start_date<=${date} AND l.end_date>=${date})`
   const status = sql`COALESCE(${r.status},CASE WHEN ${onLeave} THEN 'on_leave' ELSE 'missing' END)`
   const weekday = getEatWeekdayShort(new Date(`${date}T12:00:00+03:00`))
   const scope = and(
-    buildScopedProfileCondition(session),
+    buildScopedProfileCondition(session, {
+      teamOnlyForSupervisor: input.teamOnlyForSupervisor,
+    }),
     input.excludeSelf ? ne(p.id, session.profile?.id ?? "__none__") : undefined
   )
   const filters =

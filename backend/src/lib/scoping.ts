@@ -5,10 +5,12 @@ import type { VerifiedSessionContext } from "../middleware/auth.js"
 
 /**
  * Produces row-level Drizzle conditions scoping staff report/attendance queries
- * cleanly by caller role (super_admin -> org-wide, supervisor -> self + team, employee -> self).
+ * cleanly by caller role (super_admin & supervisor -> org-wide read visibility,
+ * or team-only when `teamOnlyForSupervisor` is requested for grading; employee -> self).
  */
 export function buildScopedProfileCondition(
-  session: VerifiedSessionContext
+  session: VerifiedSessionContext,
+  options?: { teamOnlyForSupervisor?: boolean }
 ): SQL {
   const conditions: SQL[] = [
     eq(employeeProfiles.isActive, true),
@@ -16,7 +18,10 @@ export function buildScopedProfileCondition(
     inArray(user.role, [...STAFF_ROLES]),
   ]
 
-  if (session.user.role === "super_admin") {
+  if (
+    session.user.role === "super_admin" ||
+    (session.user.role === "supervisor" && !options?.teamOnlyForSupervisor)
+  ) {
     return and(...conditions)!
   }
 
@@ -39,13 +44,11 @@ export function canAccessEmployeeProfile(
   session: VerifiedSessionContext,
   target: { id: string; supervisorId: string | null }
 ): boolean {
-  if (session.user.role === "super_admin") return true
-  if (session.user.id === target.id) return true
   if (
-    session.user.role === "supervisor" &&
-    target.supervisorId === session.user.id
+    session.user.role === "super_admin" ||
+    session.user.role === "supervisor"
   ) {
     return true
   }
-  return false
+  return session.user.id === target.id
 }

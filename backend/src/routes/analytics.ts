@@ -39,7 +39,10 @@ analyticsRoutes.get(
           inArray(user.role, ["supervisor", "super_admin"])
         )
       : buildScopedProfileCondition(session)
-    if (supervisorsOnly && session.user.role !== "super_admin")
+    if (
+      supervisorsOnly &&
+      !["super_admin", "supervisor"].includes(session.user.role)
+    )
       return c.json({ items: [] })
     const items = await db
       .select({
@@ -52,9 +55,7 @@ analyticsRoutes.get(
       .where(
         and(
           scope,
-          !supervisorsOnly &&
-            session.user.role === "super_admin" &&
-            supervisor !== "all"
+          !supervisorsOnly && supervisor !== "all"
             ? or(
                 eq(employeeProfiles.supervisorId, supervisor),
                 eq(employeeProfiles.id, supervisor)
@@ -99,10 +100,7 @@ analyticsRoutes.get(
     )
     const refDate =
       q.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date) ? q.date : todayEat
-    const supervisorId =
-      session.user.role === "super_admin"
-        ? (q.supervisorId ?? q.supervisor ?? "all").trim()
-        : (session.profile?.id ?? "all")
+    const supervisorId = (q.supervisorId ?? q.supervisor ?? "all").trim()
     const employeeId = (q.employeeId ?? q.employee ?? "all").trim()
 
     const range =
@@ -121,7 +119,7 @@ analyticsRoutes.get(
       async () => {
         const scopedCondition = buildScopedProfileCondition(session)
         const [supervisors, staffRows] = await Promise.all([
-          session.user.role === "super_admin"
+          ["super_admin", "supervisor"].includes(session.user.role)
             ? db
                 .select({
                   id: employeeProfiles.id,

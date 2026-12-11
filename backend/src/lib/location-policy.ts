@@ -88,7 +88,7 @@ export type LocationPointInput = z.infer<typeof locationPointSchema>
 export const locationPolicy = () => ({
   consentVersion: LOCATION_CONSENT_VERSION,
   disclosure:
-    "While you are checked in and sharing is on, this app collects your device location even when minimized. Only Super Admin can view saved positions. You can stop sharing at any time. Sharing ends at checkout or the displayed session expiry.",
+    "While you are checked in and sharing is on, this app collects your device location even when minimized. Super Admin and Supervisors can view saved positions. You can stop sharing at any time. Sharing ends at checkout or the displayed session expiry.",
   requiresOpenAttendance: true,
   savedHistoryImmutableForEmployees: true,
   stopTimestampAuthority: "server",

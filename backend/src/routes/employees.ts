@@ -11,13 +11,25 @@ import {
 import { requestDb } from "../middleware/idempotency.js"
 import { createId } from "../lib/id.js"
 import { hashPassword } from "better-auth/crypto"
-import { and, desc, eq, ilike, isNull, or, type SQL, sql } from "drizzle-orm"
+import {
+  and,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  isNull,
+  ne,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import { Hono } from "hono"
 import { z } from "zod"
 import {
   account,
   attendanceRecords,
+  backgroundJobs,
   dailyReports,
   db,
   departments,
@@ -26,6 +38,7 @@ import {
   passwordResetRequests,
   performanceGrades,
   shifts,
+  uploadedAssets,
   user,
   session as authSessions,
 } from "../db/index.js"
@@ -81,6 +94,7 @@ const registerEmployeeSchema = z.object({
 
 const updateEmployeeSchema = z.object({
   name: z.string().trim().min(2).max(120),
+  email: z.string().trim().min(1).max(254).optional(),
   role: z.enum(["super_admin", "supervisor", "employee"]),
   departmentId: z.string().min(1),
   supervisorId: z.string().nullable().optional(),
@@ -115,7 +129,10 @@ async function findAvailableNumericPrefix(basePrefix: string): Promise<string> {
 
 export const employeeRoutes = new Hono<AppBindings>()
 
-employeeRoutes.get("/", requireRole(["super_admin"]), async (c) => {
+employeeRoutes.get(
+  "/",
+  requireRole(["super_admin", "supervisor"]),
+  async (c) => {
   const db = requestDb(c)
   const session = c.get("sessionContext")!
   const q = c.req.query()
@@ -603,6 +620,8 @@ employeeRoutes.get("/:id", requireAuth(), async (c) => {
       ...emp,
       banned: Boolean(emp.banned),
       isFlexibleShift: Boolean(emp.isFlexibleShift),
+      gracePeriodMinutes: Number(emp.gracePeriodMinutes ?? 0),
+      requiredDailyMinutes: Number(emp.requiredDailyMinutes ?? 480),
       workingDays: Array.isArray(emp.workingDays) ? emp.workingDays : [],
     },
     attendanceSummary: {
@@ -846,8 +865,13 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
   const existing = await db
     .select({
       id: employeeProfiles.id,
+      name: user.name,
+      email: user.email,
       image: user.image,
       role: user.role,
+      jobTitle: employeeProfiles.jobTitle,
+      phone: employeeProfiles.phone,
+      hireDate: employeeProfiles.hireDate,
       supervisorId: employeeProfiles.supervisorId,
       shiftId: employeeProfiles.shiftId,
       departmentId: employeeProfiles.departmentId,
@@ -860,6 +884,33 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
   const current = existing[0]
   if (!current) {
     return c.json({ success: false, error: "Employee profile not found." }, 404)
+  }
+
+  let nextEmail = current.email
+  if (parsed.data.email !== undefined) {
+    const rawEmail = parsed.data.email.trim().toLowerCase()
+    if (rawEmail.includes("@")) {
+      const emailCheck = z.string().email("Invalid work email address.").safeParse(rawEmail)
+      if (!emailCheck.success) {
+        return c.json(
+          {
+            success: false,
+            error: emailCheck.error.issues[0]?.message ?? "Invalid work email address.",
+          },
+          400
+        )
+      }
+      nextEmail = emailCheck.data
+    } else {
+      const prefix = sanitizeEmailLocalPart(rawEmail)
+      if (!prefix) {
+        return c.json(
+          { success: false, error: "Enter a valid work email or prefix." },
+          400
+        )
+      }
+      nextEmail = `${prefix}@${CORPORATE_EMAIL_DOMAIN}`
+    }
   }
 
   if (current.id === session.user.id && parsed.data.role !== "super_admin") {
@@ -890,11 +941,29 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
     await lockLocationEmployee(tx, employeeId)
     await validateEmployeeReferences(tx, parsed.data, employeeId)
     const [fresh] = await tx
-      .select({ role: user.role })
+      .select({ role: user.role, email: user.email })
       .from(user)
       .where(eq(user.id, employeeId))
       .limit(1)
       .for("update")
+
+    const emailChanged =
+      Boolean(fresh?.email) &&
+      fresh!.email.toLowerCase() !== nextEmail.toLowerCase()
+
+    if (emailChanged) {
+      const [taken] = await tx
+        .select({ id: user.id })
+        .from(user)
+        .where(and(ilike(user.email, nextEmail), ne(user.id, employeeId)))
+        .limit(1)
+      if (taken) {
+        throw new HTTPException(409, {
+          message: `An employee with "${nextEmail}" already exists.`,
+        })
+      }
+    }
+
     if (fresh?.role !== parsed.data.role) {
       if (!["supervisor", "super_admin"].includes(parsed.data.role)) {
         const [children] = await tx
@@ -909,7 +978,22 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
           })
       }
       await tx.delete(authSessions).where(eq(authSessions.userId, employeeId))
+    } else if (emailChanged && employeeId !== session.user.id) {
+      await tx.delete(authSessions).where(eq(authSessions.userId, employeeId))
     }
+
+    if (emailChanged) {
+      await tx
+        .update(passwordResetRequests)
+        .set({ email: nextEmail })
+        .where(
+          and(
+            eq(passwordResetRequests.userId, employeeId),
+            eq(passwordResetRequests.status, "pending")
+          )
+        )
+    }
+
     await claimProfileAsset(
       tx,
       nextImage,
@@ -930,6 +1014,7 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
       .update(user)
       .set({
         name: parsed.data.name,
+        email: nextEmail,
         role: parsed.data.role,
         image: nextImage,
       })
@@ -954,12 +1039,22 @@ employeeRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {
       entityId: employeeId,
       metadata: {
         before: {
+          name: current.name,
+          email: current.email,
+          jobTitle: current.jobTitle,
+          phone: current.phone,
+          hireDate: current.hireDate,
           role: current.role,
           departmentId: current.departmentId,
           supervisorId: current.supervisorId,
           shiftId: current.shiftId,
         },
         after: {
+          name: parsed.data.name,
+          email: nextEmail,
+          jobTitle: parsed.data.jobTitle,
+          phone: parsed.data.phone ?? "",
+          hireDate: parsed.data.hireDate,
           role: parsed.data.role,
           departmentId: parsed.data.departmentId,
           supervisorId: parsed.data.supervisorId ?? null,
@@ -1051,6 +1146,159 @@ employeeRoutes.patch("/:id/status", requireRole(["super_admin"]), async (c) => {
   })
 
   await invalidateCacheTags("employees", "attendance")
+  return c.json({ success: true })
+})
+
+employeeRoutes.delete("/:id", requireRole(["super_admin"]), async (c) => {
+  const db = requestDb(c)
+  const session = c.get("sessionContext")!
+  const employeeId = c.req.param("id")
+
+  if (employeeId === session.user.id) {
+    return c.json(
+      {
+        success: false,
+        error: "You cannot delete your own Super Admin account.",
+      },
+      400
+    )
+  }
+
+  await db.transaction(async (tx) => {
+    await lockEmployeeManagement(tx, session.user.id)
+    await lockLocationEmployee(tx, employeeId)
+
+    const [target] = await tx
+      .select({
+        id: employeeProfiles.id,
+        employeeCode: employeeProfiles.employeeCode,
+        departmentId: employeeProfiles.departmentId,
+        jobTitle: employeeProfiles.jobTitle,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      })
+      .from(employeeProfiles)
+      .innerJoin(user, eq(employeeProfiles.id, user.id))
+      .where(eq(employeeProfiles.id, employeeId))
+      .limit(1)
+      .for("update")
+
+    if (!target) {
+      throw new HTTPException(404, { message: "Employee account not found." })
+    }
+
+    if (target.role === "super_admin") {
+      const [otherAdmins] = await tx
+        .select({ count: sql<number>`COUNT(*)` })
+        .from(user)
+        .innerJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
+        .where(
+          and(
+            ne(user.id, employeeId),
+            eq(user.role, "super_admin"),
+            eq(user.banned, false),
+            eq(employeeProfiles.isActive, true)
+          )
+        )
+      if (Number(otherAdmins?.count ?? 0) === 0) {
+        throw new HTTPException(409, {
+          message: "Cannot delete the last active Super Admin account.",
+        })
+      }
+    }
+
+    await stopEmployeeLocations(
+      tx,
+      employeeId,
+      new Date(),
+      "account_deleted",
+      session.user.id,
+      session.user.role
+    )
+
+    const readyAssets = await tx
+      .select({ key: uploadedAssets.key })
+      .from(uploadedAssets)
+      .where(
+        and(
+          or(
+            eq(uploadedAssets.profileId, employeeId),
+            eq(uploadedAssets.uploadedBy, employeeId)
+          ),
+          eq(uploadedAssets.status, "ready")
+        )
+      )
+      .for("update")
+
+    if (readyAssets.length > 0) {
+      const keys = readyAssets.map((a) => a.key)
+      await tx
+        .update(uploadedAssets)
+        .set({
+          uploadedBy: session.user.id,
+          profileId: null,
+          status: "deleting",
+        })
+        .where(inArray(uploadedAssets.key, keys))
+
+      await tx.insert(backgroundJobs).values(
+        keys.map((key) => ({
+          id: createId(),
+          kind: "asset_cleanup",
+          dedupeKey: `asset-delete:${key}:${createId()}`,
+          payload: { key },
+        }))
+      )
+    }
+
+    await tx
+      .update(uploadedAssets)
+      .set({ uploadedBy: session.user.id, profileId: null })
+      .where(
+        and(
+          eq(uploadedAssets.uploadedBy, employeeId),
+          eq(uploadedAssets.status, "deleting")
+        )
+      )
+
+    await tx
+      .delete(uploadedAssets)
+      .where(eq(uploadedAssets.uploadedBy, employeeId))
+
+    await tx.delete(user).where(eq(user.id, employeeId))
+
+    await logAudit({
+      actorUserId: session.user.id,
+      actorRole: session.user.role,
+      action: "employee.delete",
+      entityType: "employee_profile",
+      entityId: target.id,
+      metadata: {
+        employeeCode: target.employeeCode,
+        name: target.name,
+        email: target.email,
+        role: target.role,
+        jobTitle: target.jobTitle,
+        departmentId: target.departmentId,
+      },
+      ipAddress: session.ipAddress,
+    })
+  })
+
+  await invalidateCacheTags(
+    "employees",
+    "departments",
+    "shifts",
+    "attendance",
+    "reports",
+    "grades",
+    "rankings",
+    "tasks",
+    "leave",
+    "notifications",
+    "audit"
+  )
   return c.json({ success: true })
 })
 

@@ -5,7 +5,7 @@ export interface EmployeeDetailResponse {
     id: string
     supervisorCode: string | null
     supervisorPhone: string | null
-    requiredDailyMinutes: number
+    requiredDailyMinutes: number | null
   }
   attendanceSummary: {
     totalDays: number

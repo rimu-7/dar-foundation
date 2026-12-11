@@ -562,7 +562,7 @@ export function DashboardView({
                 render={<Link href="/rankings" />}
               >
                 <span>
-                  {role === "super_admin"
+                  {role === "super_admin" || role === "supervisor"
                     ? "View Full Leaderboard & 30-Day Shelf"
                     : "View Team Rankings & 30-Day Shelf"}
                 </span>

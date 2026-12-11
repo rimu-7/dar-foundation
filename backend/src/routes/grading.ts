@@ -142,6 +142,7 @@ gradingRoutes.get(
           page,
           pageSize,
           excludeSelf: true,
+          teamOnlyForSupervisor: true,
           search: q.search,
           gradeMode: q.mode,
           employeeId: q.employee,

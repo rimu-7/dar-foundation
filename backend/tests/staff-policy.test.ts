@@ -10,6 +10,9 @@ import {
   type VerifiedSessionContext,
 } from "../src/middleware/auth.js"
 import { attendanceRoutes } from "../src/routes/attendance.js"
+import { departmentRoutes } from "../src/routes/departments.js"
+import { employeeRoutes } from "../src/routes/employees.js"
+import { adminLocationRoutes } from "../src/routes/locations.js"
 import { reportRoutes } from "../src/routes/reports.js"
 import { taskRoutes } from "../src/routes/tasks.js"
 import { leaveRoutes } from "../src/routes/leave.js"
@@ -53,6 +56,9 @@ app.use("*", async (c, next) => {
   await next()
 })
 app.route("/attendance", attendanceRoutes)
+app.route("/departments", departmentRoutes)
+app.route("/employees", employeeRoutes)
+app.route("/admin/locations", adminLocationRoutes)
 app.route("/reports", reportRoutes)
 app.route("/leave", leaveRoutes)
 app.route("/tasks", taskRoutes)
@@ -109,12 +115,55 @@ test("operational SQL excludes administrators while allowing organization oversi
   assert.doesNotMatch(query.sql, /"supervisor_id"/)
 })
 
-test("supervisor staff queries retain team scoping", () => {
-  const query = new PgDialect().sqlToQuery(
+test("supervisor staff read queries allow organization-wide visibility while grading retains team scoping", () => {
+  const dialect = new PgDialect()
+  const readQuery = dialect.sqlToQuery(
     buildScopedProfileCondition(session("supervisor"))
   )
-  assert.match(query.sql, /"supervisor_id"/)
-  assert.ok(query.params.includes("viewer"))
+  assert.doesNotMatch(readQuery.sql, /"supervisor_id"/)
+
+  const gradeQuery = dialect.sqlToQuery(
+    buildScopedProfileCondition(session("supervisor"), {
+      teamOnlyForSupervisor: true,
+    })
+  )
+  assert.match(gradeQuery.sql, /"supervisor_id"/)
+  assert.ok(gradeQuery.params.includes("viewer"))
+})
+
+test("only Super Admin can permanently delete employees and cannot self-delete", async () => {
+  for (const role of ["supervisor", "employee"] as const) {
+    const res = await app.request("/employees/dcf-0005", {
+      method: "DELETE",
+      headers: { "x-test-role": role },
+    })
+    assert.equal(res.status, 403)
+  }
+
+  const selfDelete = await app.request("/employees/viewer", {
+    method: "DELETE",
+    headers: { "x-test-role": "super_admin" },
+  })
+  assert.equal(selfDelete.status, 400)
+})
+
+test("supervisors cannot force-stop or trim location sessions while employees cannot read live locations", async () => {
+  const empRead = await app.request("/admin/locations/live", {
+    headers: { "x-test-role": "employee" },
+  })
+  assert.equal(empRead.status, 403)
+
+  const supStop = await app.request(
+    "/admin/locations/sessions/00000000-0000-4000-8000-000000000000/stop",
+    {
+      method: "POST",
+      headers: { "x-test-role": "supervisor" },
+    }
+  )
+  assert.equal(supStop.status, 403)
+
+  const anonDept = await app.request("/departments/dept-gen-ops-001")
+  assert.equal(anonDept.status, 401)
 })
 
 after(async () => {

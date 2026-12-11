@@ -1307,7 +1307,7 @@ const contracts = {
       id: z.string(),
       supervisorCode: z.union([z.null(), z.string()]),
       supervisorPhone: z.union([z.null(), z.string()]),
-      requiredDailyMinutes: z.number().finite(),
+      requiredDailyMinutes: z.union([z.null(), z.number().finite()]),
     }),
     attendanceSummary: z.object({
       totalDays: z.number().finite(),
@@ -1413,6 +1413,11 @@ const contracts = {
       }),
     ]),
     rankingsPublished: z.union([z.literal(false), z.literal(true)]),
+    requiresCheckIn: z.union([z.literal(false), z.literal(true)]).optional(),
+    hasCheckedInToday: z.union([z.literal(false), z.literal(true)]).optional(),
+    isOnApprovedLeaveToday: z
+      .union([z.literal(false), z.literal(true)])
+      .optional(),
   }),
 } as const
 

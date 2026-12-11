@@ -185,7 +185,9 @@ export function taskReadouts(data: TasksPagePayload) {
                 code={task.senderCode}
                 size="xs"
                 href={
-                  data.viewerRole === "super_admin"
+                  (data.viewerRole === "super_admin" ||
+                    data.viewerRole === "supervisor") &&
+                  task.senderRole !== "super_admin"
                     ? "/employees/" + task.senderProfileId
                     : undefined
                 }
@@ -250,8 +252,7 @@ export function leaveReadouts(data: LeavePagePayload) {
             subtitle={req.jobTitle + " · " + req.departmentCode}
             href={
               data.viewerRole === "super_admin" ||
-              (data.viewerRole === "supervisor" &&
-                req.employeeId !== data.viewerProfileId)
+              data.viewerRole === "supervisor"
                 ? "/employees/" + req.employeeId
                 : undefined
             }

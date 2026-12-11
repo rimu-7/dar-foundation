@@ -21,6 +21,8 @@ export default async function Page({
         pathname={`/employees/${encodeURIComponent(id)}`}
       />
     )
-  const { data } = result
-  return <EmployeeProfileView data={data} />
+  const { data, session } = result
+  return (
+    <EmployeeProfileView data={data} viewerRole={session.user.role} />
+  )
 }

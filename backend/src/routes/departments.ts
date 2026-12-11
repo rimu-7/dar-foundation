@@ -84,6 +84,71 @@ departmentRoutes.get("/", requireAuth(), async (c) => {
   return c.json({ departments: cached.data })
 })
 
+departmentRoutes.get("/:id", requireAuth(), async (c) => {
+  const departmentId = c.req.param("id").trim()
+  if (!departmentId || departmentId.length > 36) {
+    return c.json({ error: "Invalid department ID." }, 400)
+  }
+
+  const cached = await cachedQuery(
+    {
+      key: `departments:pg:detail:v1:${departmentId}`,
+      tags: ["departments", "employees"],
+      ttlSeconds: 300,
+    },
+    async () => {
+      const [row] = await db
+        .select({
+          id: departments.id,
+          name: departments.name,
+          code: departments.code,
+          description: departments.description,
+          isActive: departments.isActive,
+          createdAt: departments.createdAt,
+          updatedAt: departments.updatedAt,
+          memberCount: sql<number>`COUNT(CASE WHEN ${employeeProfiles.isActive} = true THEN 1 END)`,
+          inactiveMemberCount: sql<number>`COUNT(CASE WHEN ${employeeProfiles.isActive} = false THEN 1 END)`,
+        })
+        .from(departments)
+        .leftJoin(
+          employeeProfiles,
+          eq(employeeProfiles.departmentId, departments.id)
+        )
+        .where(eq(departments.id, departmentId))
+        .groupBy(
+          departments.id,
+          departments.name,
+          departments.code,
+          departments.description,
+          departments.isActive,
+          departments.createdAt,
+          departments.updatedAt
+        )
+        .limit(1)
+
+      if (!row) return null
+
+      return {
+        id: row.id,
+        name: row.name,
+        code: row.code,
+        description: row.description ?? null,
+        isActive: Boolean(row.isActive),
+        memberCount: Number(row.memberCount ?? 0),
+        inactiveMemberCount: Number(row.inactiveMemberCount ?? 0),
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      }
+    }
+  )
+
+  if (!cached.data) {
+    return c.json({ error: "Department not found." }, 404)
+  }
+
+  return c.json({ department: cached.data })
+})
+
 departmentRoutes.post("/", requireRole(["super_admin"]), async (c) => {
   const db = requestDb(c)
   const session = c.get("sessionContext")!
@@ -136,33 +201,6 @@ departmentRoutes.post("/", requireRole(["super_admin"]), async (c) => {
 
   await invalidateCacheTags("departments", "employees")
   return c.json({ success: true, data: { id } }, 201)
-})
-
-departmentRoutes.get("/:id", requireRole(["super_admin"]), async (c) => {
-  const departmentId = c.req.param("id")
-
-  const rows = await db
-    .select({
-      id: departments.id,
-      name: departments.name,
-      code: departments.code,
-      description: departments.description,
-      isActive: departments.isActive,
-    })
-    .from(departments)
-    .where(eq(departments.id, departmentId))
-    .limit(1)
-
-  const department = rows[0]
-
-  if (!department) {
-    return c.json(
-      { success: false, error: "Department record not found." },
-      404
-    )
-  }
-
-  return c.json({ success: true, department })
 })
 
 departmentRoutes.patch("/:id", requireRole(["super_admin"]), async (c) => {

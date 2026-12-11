@@ -41,7 +41,7 @@ import {
 import { getEatDateString } from "../lib/timezone.js"
 
 export const adminLocationRoutes = new Hono<AppBindings>()
-adminLocationRoutes.use("*", requireRole(["super_admin"]))
+adminLocationRoutes.use("*", requireRole(["super_admin", "supervisor"]))
 adminLocationRoutes.use("*", async (c, next) => {
   c.header("Cache-Control", "private, no-store")
   await next()
@@ -400,7 +400,10 @@ adminLocationRoutes.get("/employees/:id/history", async (c) => {
     },
   })
 })
-adminLocationRoutes.post("/sessions/:id/stop", async (c) => {
+adminLocationRoutes.post(
+  "/sessions/:id/stop",
+  requireRole(["super_admin"]),
+  async (c) => {
   const parsed = locationUuid.safeParse(c.req.param("id"))
   if (!parsed.success) return c.json({ error: "Invalid session ID" }, 400)
   const actor = c.get("sessionContext")!
@@ -442,7 +445,10 @@ const correctionSchema = z.strictObject({
   cutoffAt: z.iso.datetime({ offset: true }),
   reason: z.string().trim().min(10).max(500),
 })
-adminLocationRoutes.post("/sessions/:id/corrections", async (c) => {
+adminLocationRoutes.post(
+  "/sessions/:id/corrections",
+  requireRole(["super_admin"]),
+  async (c) => {
   const id = locationUuid.safeParse(c.req.param("id")),
     body = correctionSchema.safeParse(await c.req.json().catch(() => null))
   if (!id.success || !body.success)

@@ -29,4 +29,7 @@ export interface PortalSession {
     isActive: boolean
   } | null
   rankingsPublished: boolean
+  requiresCheckIn?: boolean
+  hasCheckedInToday?: boolean
+  isOnApprovedLeaveToday?: boolean
 }

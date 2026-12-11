@@ -1,14 +1,14 @@
 import { browserAuthResponse } from "./lib/auth-response.js"
 import { validateQuery } from "./lib/validation.js"
 import { idempotency } from "./middleware/idempotency.js"
-import { sql } from "drizzle-orm"
+import { and, eq, gte, isNotNull, lte, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import { HTTPException } from "hono/http-exception"
 import { compress } from "hono/compress"
 import { cors } from "hono/cors"
 import { bodyLimit } from "hono/body-limit"
 import { secureHeaders } from "hono/secure-headers"
-import { db } from "./db/index.js"
+import { attendanceRecords, db, leaveRequests } from "./db/index.js"
 import { auth } from "./lib/auth.js"
 import {
   getCacheTelemetrySnapshot,
@@ -280,14 +280,61 @@ app.get("/api/v1", requireAuth(), (c) => {
 
 app.use("/api/v1/*", idempotency)
 
-app.get("/api/v1/me", requireAuth({ allowPasswordChange: true }), (c) => {
+app.get("/api/v1/me", requireAuth({ allowPasswordChange: true }), async (c) => {
+  c.header("Cache-Control", "private, no-store")
   const session = c.get("sessionContext")!
+  const eatDate = getEatDateString()
+  const isActiveStaff =
+    (session.user.role === "employee" || session.user.role === "supervisor") &&
+    Boolean(session.profile?.isActive) &&
+    !session.user.mustChangePassword &&
+    !session.user.banned
+
+  let hasCheckedInToday = false
+  let isOnApprovedLeaveToday = false
+
+  if (isActiveStaff) {
+    const [todayAtt, todayLeave] = await Promise.all([
+      db
+        .select({ id: attendanceRecords.id })
+        .from(attendanceRecords)
+        .where(
+          and(
+            eq(attendanceRecords.employeeId, session.user.id),
+            eq(attendanceRecords.attendanceDate, eatDate),
+            isNotNull(attendanceRecords.checkInAt)
+          )
+        )
+        .limit(1),
+      db
+        .select({ id: leaveRequests.id })
+        .from(leaveRequests)
+        .where(
+          and(
+            eq(leaveRequests.employeeId, session.user.id),
+            eq(leaveRequests.status, "approved"),
+            lte(leaveRequests.startDate, eatDate),
+            gte(leaveRequests.endDate, eatDate)
+          )
+        )
+        .limit(1),
+    ])
+    hasCheckedInToday = Boolean(todayAtt[0])
+    isOnApprovedLeaveToday = Boolean(todayLeave[0])
+  }
+
+  const requiresCheckIn =
+    isActiveStaff && !hasCheckedInToday && !isOnApprovedLeaveToday
+
   return c.json({
     ok: true,
-    eatDate: getEatDateString(),
+    eatDate,
     user: session.user,
     profile: session.profile,
     rankingsPublished: session.rankingsPublished,
+    requiresCheckIn,
+    hasCheckedInToday,
+    isOnApprovedLeaveToday,
   })
 })
 

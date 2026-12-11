@@ -21,7 +21,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { ROLE_LABELS, isAppRole } from "@/lib/permissions"
+import { ROLE_LABELS, isAppRole, type AppRole } from "@/lib/permissions"
 import {
   computeLetterGrade,
   formatDurationMinutes,
@@ -29,15 +29,18 @@ import {
 } from "@/lib/timezone"
 import type { EmployeeDetailResponse } from "@/lib/types/employee-detail"
 import { toSmsHref } from "@/lib/utils"
-import { ArrowLeft, Award, Mail, MessageSquare } from "lucide-react"
+import { ArrowLeft, Award, Mail, MessageSquare, Pencil } from "lucide-react"
 import Link from "next/link"
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
 
 export function EmployeeProfileView({
   data,
+  viewerRole,
 }: {
   data: EmployeeDetailResponse
+  viewerRole?: AppRole
 }) {
+  const canEdit = viewerRole === "super_admin"
   const profile = data.employee
   const attendance = data.attendanceSummary
   const grades = data.gradeSummary
@@ -128,11 +131,32 @@ export function EmployeeProfileView({
                   Opens your default email app to send email to {profile.email}
                 </TooltipContent>
               </Tooltip>
+
+              {canEdit && (
+                <Button
+                  nativeButton={false}
+                  render={
+                    <Link
+                      href={`/employees?q=${encodeURIComponent(profile.employeeCode)}&edit=${encodeURIComponent(profile.id)}`}
+                    />
+                  }
+                >
+                  <Pencil /> Edit Profile
+                </Button>
+              )}
             </div>
           </div>
         </CardHeader>
         <CardContent>
-          <dl className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <dl className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <dt className="text-muted-foreground">Work email</dt>
+              <dd className="break-all">{profile.email}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Phone</dt>
+              <dd>{profile.phone || "—"}</dd>
+            </div>
             <div>
               <dt className="text-muted-foreground">Department</dt>
               <dd>

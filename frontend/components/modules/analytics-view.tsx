@@ -91,7 +91,10 @@ function useDirectory(
         `/analytics/directory?${new URLSearchParams({ search: term, kind, selected, supervisor })}`,
         { signal }
       ),
-    enabled: kind === "employees" || role === "super_admin",
+    enabled:
+      kind === "employees" ||
+      role === "super_admin" ||
+      role === "supervisor",
     staleTime: 30_000,
   })
 }
@@ -166,7 +169,10 @@ export function AnalyticsView({
     const params = new URLSearchParams()
     params.set("period", period)
     if (refDate) params.set("date", refDate)
-    if (role === "super_admin" && supervisorId !== "all") {
+    if (
+      (role === "super_admin" || role === "supervisor") &&
+      supervisorId !== "all"
+    ) {
       params.set("supervisor", supervisorId)
     }
     if (employeeId !== "all") {
@@ -288,7 +294,7 @@ export function AnalyticsView({
               />
             </Field>
 
-            {role === "super_admin" && (
+            {(role === "super_admin" || role === "supervisor") && (
               <Field>
                 <FieldLabel>Supervisor</FieldLabel>
                 <Input

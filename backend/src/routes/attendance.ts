@@ -6,6 +6,7 @@ import { z } from "zod"
 import {
   attendanceRecords,
   db,
+  departments,
   employeeProfiles,
   shifts,
   user,
@@ -82,8 +83,8 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
 
   const cached = await cachedQuery(
     {
-      key: `attendance:pg:v4:${session.user.role}:${session.user.id}:d=${targetDate}:s=${statusFilter}:emp=${employeeIdFilter || "all"}:q=${search.toLowerCase()}:p=${page}:sz=${pageSize}`,
-      tags: ["attendance", "employees", "shifts"],
+      key: `attendance:pg:v5:${session.user.role}:${session.user.id}:d=${targetDate}:s=${statusFilter}:emp=${employeeIdFilter || "all"}:q=${search.toLowerCase()}:p=${page}:sz=${pageSize}`,
+      tags: ["attendance", "employees", "shifts", "departments"],
       ttlSeconds: 120,
     },
     async () => {
@@ -123,9 +124,12 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
         baseWhereParts.push(
           or(
             ilike(user.name, pattern),
+            ilike(user.email, pattern),
             ilike(employeeProfiles.employeeCode, pattern),
             ilike(attendanceRecords.checkInManualLocation, pattern),
-            ilike(employeeProfiles.jobTitle, pattern)
+            ilike(employeeProfiles.jobTitle, pattern),
+            ilike(departments.name, pattern),
+            ilike(departments.code, pattern)
           )!
         )
       }
@@ -141,6 +145,10 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               eq(attendanceRecords.employeeId, employeeProfiles.id)
             )
             .innerJoin(user, eq(employeeProfiles.id, user.id))
+            .innerJoin(
+              departments,
+              eq(employeeProfiles.departmentId, departments.id)
+            )
             .where(whereClause),
           db
             .select({
@@ -167,7 +175,11 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               employeeId: employeeProfiles.id,
               employeeCode: employeeProfiles.employeeCode,
               employeeName: user.name,
+              employeeEmail: user.email,
               employeeImage: user.image,
+              departmentId: departments.id,
+              departmentCode: departments.code,
+              departmentName: departments.name,
               jobTitle: employeeProfiles.jobTitle,
               supervisorName: supUser.name,
               shiftName: shifts.name,
@@ -182,6 +194,10 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               checkInAccuracy: attendanceRecords.checkInAccuracy,
               checkInLocationMode: attendanceRecords.checkInLocationMode,
               checkInManualLocation: attendanceRecords.checkInManualLocation,
+              checkOutLat: attendanceRecords.checkOutLat,
+              checkOutLng: attendanceRecords.checkOutLng,
+              checkOutLocationMode: attendanceRecords.checkOutLocationMode,
+              checkOutManualLocation: attendanceRecords.checkOutManualLocation,
               notes: attendanceRecords.notes,
             })
             .from(attendanceRecords)
@@ -190,6 +206,10 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               eq(attendanceRecords.employeeId, employeeProfiles.id)
             )
             .innerJoin(user, eq(employeeProfiles.id, user.id))
+            .innerJoin(
+              departments,
+              eq(employeeProfiles.departmentId, departments.id)
+            )
             .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
             .leftJoin(
               supProfile,
@@ -208,7 +228,9 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               employeeName: user.name,
               employeeEmail: user.email,
               employeeImage: user.image,
-              departmentId: employeeProfiles.departmentId,
+              departmentId: departments.id,
+              departmentCode: departments.code,
+              departmentName: departments.name,
               jobTitle: employeeProfiles.jobTitle,
               supervisorName: supUser.name,
               shiftName: shifts.name,
@@ -235,6 +257,10 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               eq(attendanceRecords.employeeId, employeeProfiles.id)
             )
             .innerJoin(user, eq(employeeProfiles.id, user.id))
+            .innerJoin(
+              departments,
+              eq(employeeProfiles.departmentId, departments.id)
+            )
             .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
             .leftJoin(
               supProfile,
@@ -264,7 +290,11 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
                 employeeId: employeeProfiles.id,
                 employeeCode: employeeProfiles.employeeCode,
                 employeeName: user.name,
+                employeeEmail: user.email,
                 employeeImage: user.image,
+                departmentId: departments.id,
+                departmentCode: departments.code,
+                departmentName: departments.name,
                 jobTitle: employeeProfiles.jobTitle,
                 supervisorName: supUser.name,
                 shiftName: shifts.name,
@@ -279,6 +309,10 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
                 checkInAccuracy: attendanceRecords.checkInAccuracy,
                 checkInLocationMode: attendanceRecords.checkInLocationMode,
                 checkInManualLocation: attendanceRecords.checkInManualLocation,
+                checkOutLat: attendanceRecords.checkOutLat,
+                checkOutLng: attendanceRecords.checkOutLng,
+                checkOutLocationMode: attendanceRecords.checkOutLocationMode,
+                checkOutManualLocation: attendanceRecords.checkOutManualLocation,
                 notes: attendanceRecords.notes,
               })
               .from(attendanceRecords)
@@ -287,6 +321,10 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
                 eq(attendanceRecords.employeeId, employeeProfiles.id)
               )
               .innerJoin(user, eq(employeeProfiles.id, user.id))
+              .innerJoin(
+                departments,
+                eq(employeeProfiles.departmentId, departments.id)
+              )
               .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
               .leftJoin(
                 supProfile,
@@ -342,8 +380,8 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
           .slice(0, 100)
           .map((m) => ({
             ...m,
-            departmentCode: "",
-            departmentName: "",
+            supervisorName: m.supervisorName ?? "Executive / Direct",
+            shiftName: m.shiftName ?? "Unassigned",
             lat: Number(m.checkInLat),
             lng: Number(m.checkInLng),
             checkInAt: m.checkInAt?.toISOString() ?? null,

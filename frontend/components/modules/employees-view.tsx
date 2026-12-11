@@ -82,6 +82,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import {
   createDepartment,
+  deleteEmployee,
   dismissPasswordResetRequest,
   fetchPasswordResetRequests,
   registerEmployee,
@@ -109,6 +110,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Trash2,
   UserCheck,
   UserPlus,
   UserX,
@@ -121,10 +123,23 @@ import * as React from "react"
 
 export function EmployeesView({
   currentUserId,
+  viewerRole = "super_admin",
   todayEat,
   data,
   rowHeaders,
-}: EmployeesViewProps & { rowHeaders: Record<string, React.ReactNode> }) {
+  initialEditId,
+}: EmployeesViewProps & {
+  viewerRole?: AppRole
+  rowHeaders: Record<string, React.ReactNode>
+  initialEditId?: string | null
+}) {
+  const isSuperAdmin = viewerRole === "super_admin"
+  const [initialEdit] = React.useState<ScopedEmployeeItem | null>(() =>
+    isSuperAdmin && initialEditId
+      ? (data.employees.find((emp) => emp.profileId === initialEditId) ??
+        null)
+      : null
+  )
   const router = useRouter()
   const queryClient = useQueryClient()
   const [isPending, startTransition] = React.useTransition()
@@ -137,6 +152,7 @@ export function EmployeesView({
   const { data: resetRequests = [] } = useQuery({
     queryKey: ["password-reset-requests"],
     queryFn: fetchPasswordResetRequests,
+    enabled: isSuperAdmin,
     staleTime: 15_000,
   })
   const [isNavPending, startNavTransition] = React.useTransition()
@@ -149,17 +165,27 @@ export function EmployeesView({
   const [statusTarget, setStatusTarget] =
     React.useState<ScopedEmployeeItem | null>(null)
   const [togglingId, setTogglingId] = React.useState<string | null>(null)
-  const [optimisticEmployees, applyOptimisticToggle] = React.useOptimistic(
+  const [deleteTarget, setDeleteTarget] =
+    React.useState<ScopedEmployeeItem | null>(null)
+  const [deleteConfirmCode, setDeleteConfirmCode] = React.useState("")
+  const [deletingId, setDeletingId] = React.useState<string | null>(null)
+  const [optimisticEmployees, applyOptimisticMutation] = React.useOptimistic(
     data.employees,
     (
       state: ScopedEmployeeItem[],
-      update: { profileId: string; isActive: boolean }
-    ) =>
-      state.map((emp) =>
+      update:
+        | { type: "toggle"; profileId: string; isActive: boolean }
+        | { type: "delete"; profileId: string }
+    ) => {
+      if (update.type === "delete") {
+        return state.filter((emp) => emp.profileId !== update.profileId)
+      }
+      return state.map((emp) =>
         emp.profileId === update.profileId
           ? { ...emp, isActive: update.isActive, banned: !update.isActive }
           : emp
       )
+    }
   )
   const [modalError, setModalError] = React.useState<string | null>(null)
   const [feedback, setFeedback] = React.useState<{
@@ -192,16 +218,33 @@ export function EmployeesView({
   const [hireDate, setHireDate] = React.useState(todayEat)
 
   // Edit Employee modal state
-  const [editing, setEditing] = React.useState<ScopedEmployeeItem | null>(null)
-  const [editName, setEditName] = React.useState("")
-  const [editPhotoUrl, setEditPhotoUrl] = React.useState<string | null>(null)
-  const [editDeptId, setEditDeptId] = React.useState("")
-  const [editJobTitle, setEditJobTitle] = React.useState("")
-  const [editPhone, setEditPhone] = React.useState("")
-  const [editRole, setEditRole] = React.useState<AppRole>("employee")
-  const [editSupId, setEditSupId] = React.useState("none")
-  const [editShiftId, setEditShiftId] = React.useState("none")
-  const [editHireDate, setEditHireDate] = React.useState("")
+  const [editing, setEditing] = React.useState<ScopedEmployeeItem | null>(
+    initialEdit
+  )
+  const [editName, setEditName] = React.useState(initialEdit?.name ?? "")
+  const [editEmail, setEditEmail] = React.useState(initialEdit?.email ?? "")
+  const [editPhotoUrl, setEditPhotoUrl] = React.useState<string | null>(
+    initialEdit?.image ?? null
+  )
+  const [editDeptId, setEditDeptId] = React.useState(
+    initialEdit?.departmentId ?? ""
+  )
+  const [editJobTitle, setEditJobTitle] = React.useState(
+    initialEdit?.jobTitle ?? ""
+  )
+  const [editPhone, setEditPhone] = React.useState(initialEdit?.phone ?? "")
+  const [editRole, setEditRole] = React.useState<AppRole>(
+    (initialEdit?.role as AppRole) || "employee"
+  )
+  const [editSupId, setEditSupId] = React.useState(
+    initialEdit?.supervisorId ?? "none"
+  )
+  const [editShiftId, setEditShiftId] = React.useState(
+    initialEdit?.shiftId ?? "none"
+  )
+  const [editHireDate, setEditHireDate] = React.useState(
+    initialEdit?.hireDate ?? ""
+  )
 
   // Department modal state
   const [deptOpen, setDeptOpen] = React.useState(false)
@@ -216,6 +259,7 @@ export function EmployeesView({
   function openEditDialog(emp: ScopedEmployeeItem) {
     setEditing(emp)
     setEditName(emp.name)
+    setEditEmail(emp.email)
     setEditPhotoUrl(emp.image ?? null)
     setEditDeptId(emp.departmentId)
     setEditJobTitle(emp.jobTitle)
@@ -293,6 +337,7 @@ export function EmployeesView({
       const res = await updateEmployee({
         profileId: editing.profileId,
         name: editName,
+        email: editEmail,
         image: editPhotoUrl,
         departmentId: editDeptId,
         jobTitle: editJobTitle,
@@ -324,7 +369,11 @@ export function EmployeesView({
     setTogglingId(emp.profileId)
 
     startTransition(async () => {
-      applyOptimisticToggle({ profileId: emp.profileId, isActive: nextActive })
+      applyOptimisticMutation({
+        type: "toggle",
+        profileId: emp.profileId,
+        isActive: nextActive,
+      })
       const res = await toggleEmployeeStatus({
         profileId: emp.profileId,
         isActive: nextActive,
@@ -339,6 +388,39 @@ export function EmployeesView({
         type: "success",
         title: nextActive ? "Employee activated" : "Employee deactivated",
         text: `${emp.name} (${emp.employeeCode}) is now ${nextActive ? "active" : "deactivated"}.`,
+      })
+    })
+  }
+
+  function handleConfirmDelete() {
+    if (!deleteTarget) return
+    const emp = deleteTarget
+    if (
+      deleteConfirmCode.trim().toUpperCase() !== emp.employeeCode.toUpperCase()
+    ) {
+      setModalError(`Please type "${emp.employeeCode}" to confirm permanent deletion.`)
+      return
+    }
+    setModalError(null)
+    setDeletingId(emp.profileId)
+
+    startTransition(async () => {
+      applyOptimisticMutation({ type: "delete", profileId: emp.profileId })
+      const res = await deleteEmployee(emp.profileId)
+      setDeletingId(null)
+      if (!res.success) {
+        setModalError(res.error)
+        return
+      }
+      setDeleteTarget(null)
+      setDeleteConfirmCode("")
+      void queryClient.invalidateQueries({
+        queryKey: ["password-reset-requests"],
+      })
+      setFeedback({
+        type: "success",
+        title: "Employee account deleted",
+        text: `${emp.name} (${emp.employeeCode}) and their login credentials were permanently deleted.`,
       })
     })
   }
@@ -558,7 +640,7 @@ export function EmployeesView({
           router.refresh()
         }}
       />
-      {resetRequests.length > 0 && (
+      {isSuperAdmin && resetRequests.length > 0 && (
         <Card className="border-amber-500/40 bg-amber-500/5 shadow-xs">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
@@ -680,10 +762,12 @@ export function EmployeesView({
               Staff Directory ({totalDirectoryCount})
             </CardTitle>
             <CardDescription>
-              Register new staff with sequential DCF IDs, assign supervisors and
-              shifts, or activate/deactivate accounts.
+              {isSuperAdmin
+                ? "Register new staff with sequential DCF IDs, assign supervisors and shifts, or manage accounts."
+                : "Browse staff profiles, departments, shifts, and contact details across the organization."}
             </CardDescription>
           </div>
+          {isSuperAdmin && (
           <div className="flex flex-wrap items-center gap-2">
             <Dialog
               open={deptOpen}
@@ -1192,6 +1276,7 @@ export function EmployeesView({
               </DialogContent>
             </Dialog>
           </div>
+          )}
         </CardHeader>
 
         <CardContent className="space-y-4">
@@ -1525,19 +1610,23 @@ export function EmployeesView({
                             <UserCheck />
                             <span>View Full Profile</span>
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={isRowToggling}
-                            onClick={() => {
-                              setModalError(null)
-                              openEditDialog(emp)
-                            }}
-                          >
-                            <Pencil />
-                            <span>Edit Details</span>
-                          </Button>
-                          {!isSelf && emp.role !== "super_admin" && (
+                          {isSuperAdmin && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={isRowToggling}
+                              onClick={() => {
+                                setModalError(null)
+                                openEditDialog(emp)
+                              }}
+                            >
+                              <Pencil />
+                              <span>Edit Details</span>
+                            </Button>
+                          )}
+                          {isSuperAdmin &&
+                            !isSelf &&
+                            emp.role !== "super_admin" && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -1555,35 +1644,66 @@ export function EmployeesView({
                               <span>Reset password</span>
                             </Button>
                           )}
-                          {!isSelf && (
-                            <Button
-                              size="sm"
-                              variant={
-                                effectiveActive ? "destructive" : "default"
-                              }
-                              disabled={isPending || isRowToggling}
-                              onClick={() => {
-                                setModalError(null)
-                                setStatusTarget(emp)
-                              }}
-                            >
-                              {isRowToggling ? (
-                                <Spinner />
-                              ) : effectiveActive ? (
-                                <UserX />
-                              ) : (
-                                <UserCheck />
-                              )}
-                              <span>
-                                {isRowToggling
-                                  ? effectiveActive
-                                    ? "Activating..."
-                                    : "Deactivating..."
-                                  : effectiveActive
-                                    ? "Deactivate Account"
-                                    : "Activate Account"}
-                              </span>
-                            </Button>
+                          {isSuperAdmin && !isSelf && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant={
+                                  effectiveActive ? "outline" : "default"
+                                }
+                                disabled={
+                                  isPending ||
+                                  isRowToggling ||
+                                  deletingId === emp.profileId
+                                }
+                                onClick={() => {
+                                  setModalError(null)
+                                  setStatusTarget(emp)
+                                }}
+                              >
+                                {isRowToggling ? (
+                                  <Spinner />
+                                ) : effectiveActive ? (
+                                  <UserX />
+                                ) : (
+                                  <UserCheck />
+                                )}
+                                <span>
+                                  {isRowToggling
+                                    ? effectiveActive
+                                      ? "Activating..."
+                                      : "Deactivating..."
+                                    : effectiveActive
+                                      ? "Deactivate"
+                                      : "Activate Account"}
+                                </span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                disabled={
+                                  isPending ||
+                                  isRowToggling ||
+                                  deletingId === emp.profileId
+                                }
+                                onClick={() => {
+                                  setModalError(null)
+                                  setDeleteConfirmCode("")
+                                  setDeleteTarget(emp)
+                                }}
+                              >
+                                {deletingId === emp.profileId ? (
+                                  <Spinner />
+                                ) : (
+                                  <Trash2 />
+                                )}
+                                <span>
+                                  {deletingId === emp.profileId
+                                    ? "Deleting..."
+                                    : "Delete Account"}
+                                </span>
+                              </Button>
+                            </>
                           )}
                         </div>
                       </div>
@@ -1680,6 +1800,89 @@ export function EmployeesView({
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* Permanent Delete Confirmation Dialog */}
+      <AlertDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deletingId) {
+            setDeleteTarget(null)
+            setDeleteConfirmCode("")
+            setModalError(null)
+          }
+        }}
+      >
+        <AlertDialogContent>
+          {deleteTarget && (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  Permanently delete {deleteTarget.name}?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  This permanently deletes{" "}
+                  <strong className="text-foreground">
+                    {deleteTarget.name} ({deleteTarget.employeeCode})
+                  </strong>{" "}
+                  and removes their login account, sessions, attendance history,
+                  daily reports, evaluations, and tasks. Any employees
+                  supervised by them will become unassigned. This action cannot
+                  be undone.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <Field>
+                <FieldLabel htmlFor="confirm-delete-code">
+                  Type{" "}
+                  <span className="font-mono font-semibold text-foreground">
+                    {deleteTarget.employeeCode}
+                  </span>{" "}
+                  to confirm
+                </FieldLabel>
+                <Input
+                  id="confirm-delete-code"
+                  value={deleteConfirmCode}
+                  onChange={(e) => setDeleteConfirmCode(e.target.value)}
+                  placeholder={deleteTarget.employeeCode}
+                  autoComplete="off"
+                  className="font-mono uppercase"
+                />
+              </Field>
+              {modalError && (
+                <Alert variant="destructive">
+                  <AlertCircle />
+                  <AlertDescription>{modalError}</AlertDescription>
+                </Alert>
+              )}
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={Boolean(deletingId)}>
+                  Cancel
+                </AlertDialogCancel>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={
+                    Boolean(deletingId) ||
+                    deleteConfirmCode.trim().toUpperCase() !==
+                      deleteTarget.employeeCode.toUpperCase()
+                  }
+                  onClick={handleConfirmDelete}
+                >
+                  {deletingId === deleteTarget.profileId ? (
+                    <Spinner />
+                  ) : (
+                    <Trash2 />
+                  )}
+                  <span>
+                    {deletingId === deleteTarget.profileId
+                      ? "Deleting Account..."
+                      : "Delete Permanently"}
+                  </span>
+                </Button>
+              </AlertDialogFooter>
+            </>
+          )}
+        </AlertDialogContent>
+      </AlertDialog>
+
       <Dialog
         open={Boolean(editing)}
         onOpenChange={(open) => {
@@ -1692,8 +1895,8 @@ export function EmployeesView({
               Edit {editing?.name} ({editing?.employeeCode})
             </DialogTitle>
             <DialogDescription>
-              Update photo, profile metadata, role, assigned supervisor, or
-              shift.
+              Update photo, name, work email, contact details, role, assigned
+              supervisor, or shift.
             </DialogDescription>
           </DialogHeader>
           {editing && (
@@ -1732,6 +1935,20 @@ export function EmployeesView({
                       />
                     </Field>
                   </div>
+                  <Field>
+                    <FieldLabel htmlFor="edit-email">Work Email</FieldLabel>
+                    <Input
+                      id="edit-email"
+                      value={editEmail}
+                      onChange={(e) => setEditEmail(e.target.value)}
+                      placeholder={`staff@${CORPORATE_EMAIL_DOMAIN}`}
+                      required
+                    />
+                    <FieldDescription>
+                      Enter a full work email or a prefix (automatically uses @
+                      {CORPORATE_EMAIL_DOMAIN}).
+                    </FieldDescription>
+                  </Field>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field>
                       <FieldLabel htmlFor="edit-phone">Phone</FieldLabel>

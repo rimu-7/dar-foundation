@@ -48,9 +48,9 @@ export async function jobActor(job: Job) {
   return { ...actor, role: actor.role === "admin" ? "super_admin" : actor.role }
 }
 
-export async function exportScopeSignature(supervisorId: string) {
+export async function exportScopeSignature(_supervisorId?: string) {
   const [row] = await db.execute(
-    sql`SELECT md5(COALESCE(string_agg(p.id,',' ORDER BY p.id),'')) AS signature FROM employee_profiles p JOIN "user" u ON u.id=p.id WHERE p.is_active=true AND u.banned=false AND u.role IN ('employee','supervisor') AND (p.supervisor_id=${supervisorId} OR p.id=${supervisorId})`
+    sql`SELECT md5(COALESCE(string_agg(p.id,',' ORDER BY p.id),'')) AS signature FROM employee_profiles p JOIN "user" u ON u.id=p.id WHERE p.is_active=true AND u.banned=false AND u.role IN ('employee','supervisor')`
   )
   return String(row!.signature)
 }
@@ -67,7 +67,7 @@ export async function generateAnalyticsExport(job: Job) {
       : q.period === "weekly"
         ? getEatWeekRange(refDate)
         : getEatMonthRange(refDate)
-  const supervisor = actor.role === "supervisor" ? actor.id : q.supervisorId
+  const supervisor = q.supervisorId
   const scope = sql`p.is_active = true AND u.banned IS NOT TRUE AND u.role IN ('employee','supervisor')
     ${supervisor && supervisor !== "all" ? sql`AND (p.supervisor_id = ${supervisor} OR p.id = ${supervisor})` : sql``}
     ${q.employeeId && q.employeeId !== "all" ? sql`AND p.id = ${q.employeeId}` : sql``}`

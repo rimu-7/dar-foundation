@@ -1,5 +1,6 @@
 "use client"
 
+import { useAuth } from "@/components/auth-provider"
 import { ChangeOwnPasswordDialog } from "@/components/change-own-password-dialog"
 import { CookieLocationBanner } from "@/components/cookie-location-banner"
 import { EmployeeAvatar } from "@/components/employee-identity"
@@ -57,6 +58,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { mutate } from "@/lib/api/mutate"
+import { getQueryClient } from "@/lib/api/query-client"
 import { signOut } from "@/lib/auth-client"
 import { type AppRole, ROLE_LABELS } from "@/lib/permissions"
 import {
@@ -147,7 +149,7 @@ const NAV_ITEMS: NavItem[] = [
     label: "Employees",
     href: "/employees",
     icon: Users,
-    roles: ["super_admin"],
+    roles: ["super_admin", "supervisor"],
   },
   {
     label: "Shifts",
@@ -202,7 +204,9 @@ function getPortalRouteMeta(
       subtitle:
         role === "super_admin"
           ? "Review employee attendance, check-in locations, and attendance history."
-          : "GPS or manual check-in/out, a check-in location map, and attendance logs.",
+          : role === "supervisor"
+            ? "Record your own check-in/out and inspect every employee's GPS locations and attendance logs."
+            : "GPS or manual check-in/out, a check-in location map, and attendance logs.",
     }
   }
   if (pathname.startsWith("/reports/daily")) {
@@ -211,7 +215,9 @@ function getPortalRouteMeta(
       subtitle:
         role === "super_admin"
           ? "Monitor employee plans, submitted reports, and evaluation status."
-          : "Morning work plans, evening completion summaries, and supervisor review tracking.",
+          : role === "supervisor"
+            ? "Submit your own daily reports and review morning plans and evening summaries across all staff."
+            : "Morning work plans, evening completion summaries, and supervisor review tracking.",
     }
   }
   if (pathname.startsWith("/grading")) {
@@ -244,9 +250,12 @@ function getPortalRouteMeta(
   }
   if (pathname.startsWith("/employees")) {
     return {
-      title: "Employee Management",
+      title:
+        role === "supervisor" ? "Employee Directory" : "Employee Management",
       subtitle:
-        "Register staff, manage roles and departments, and assign supervisors and shifts.",
+        role === "supervisor"
+          ? "View every employee's contact details, department, assigned shift, and 360° profile."
+          : "Register staff, manage roles and departments, and assign supervisors and shifts.",
     }
   }
   if (pathname.startsWith("/shifts")) {
@@ -262,7 +271,7 @@ function getPortalRouteMeta(
       role === "super_admin"
         ? "Organization-wide attendance, daily reports, and performance overview."
         : role === "supervisor"
-          ? "Team attendance monitoring, report status, and grading queue."
+          ? "Organization-wide attendance, daily reports, and team grading queue."
           : "Personal attendance check-in status, daily reporting, and rankings.",
   }
 }
@@ -384,6 +393,7 @@ export function AppShell({
   initialRankingsPublished?: boolean
   children: React.ReactNode
 }) {
+  const auth = useAuth()
   const router = useRouter()
   const pathname = usePathname()
   const routeMeta = getPortalRouteMeta(pathname, user.role)
@@ -430,6 +440,7 @@ export function AppShell({
     setSigningOut(true)
     try {
       await signOut()
+      getQueryClient().clear()
       router.replace("/login")
       router.refresh()
     } catch {
@@ -700,7 +711,9 @@ export function AppShell({
           {children}
         </div>
       </SidebarInset>
-      {user.role !== "super_admin" && <CookieLocationBanner />}
+      {user.role !== "super_admin" && !auth.data?.requiresCheckIn && (
+        <CookieLocationBanner />
+      )}
       <ChangeOwnPasswordDialog
         open={changePasswordOpen}
         onOpenChange={setChangePasswordOpen}

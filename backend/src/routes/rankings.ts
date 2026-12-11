@@ -53,9 +53,7 @@ rankingRoutes.get("/", requireAuth(), async (c) => {
   const isAdmin = session.user.role === "super_admin"
   const isSupervisor = session.user.role === "supervisor"
   const canViewTeamRankings = isAdmin || isSupervisor
-  const supervisorScopeId = isSupervisor
-    ? (session.profile?.id ?? "__none__")
-    : null
+  const supervisorScopeId: string | null = null
 
   const requestedPeriod =
     q.period && isValidPeriodKey(q.period) ? q.period : "latest"

@@ -40,6 +40,7 @@ const registerEmployeeSchema = z.object({
 const updateEmployeeSchema = z.object({
   profileId: z.string().min(1),
   name: z.string().trim().min(2).max(120),
+  email: z.string().trim().min(1, "Work email is required").max(254).optional(),
   image: optionalPhotoUrlSchema,
   departmentId: z.string().min(1),
   jobTitle: z.string().trim().min(2).max(120),
@@ -139,6 +140,13 @@ export async function toggleEmployeeStatus(
     "PATCH",
     input
   )
+}
+
+export async function deleteEmployee(profileId: string): Promise<ActionResult> {
+  if (!profileId.trim()) {
+    return { success: false, error: "Invalid employee ID." }
+  }
+  return mutate(`/employees/${encodeURIComponent(profileId)}`, "DELETE")
 }
 
 export async function createDepartment(

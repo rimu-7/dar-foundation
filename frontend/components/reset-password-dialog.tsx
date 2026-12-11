@@ -64,7 +64,37 @@ export function ResetPasswordDialog({
   onClose: () => void
   onCompleted?: () => void
 }) {
-  const [tempPassword, setTempPassword] = React.useState("")
+  return (
+    <Dialog
+      open={!!target}
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      {target && (
+        <ResetPasswordDialogContent
+          key={`${target.profileId}:${target.email}`}
+          target={target}
+          onClose={onClose}
+          onCompleted={onCompleted}
+        />
+      )}
+    </Dialog>
+  )
+}
+
+function ResetPasswordDialogContent({
+  target,
+  onClose,
+  onCompleted,
+}: {
+  target: ResetPasswordTarget
+  onClose: () => void
+  onCompleted?: () => void
+}) {
+  const [tempPassword, setTempPassword] = React.useState(() =>
+    generateReadableTempPassword()
+  )
   const [showPassword, setShowPassword] = React.useState(true)
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -76,19 +106,8 @@ export function ResetPasswordDialog({
     "none" | "password" | "details"
   >("none")
 
-  React.useEffect(() => {
-    if (target) {
-      setTempPassword(generateReadableTempPassword())
-      setShowPassword(true)
-      setError(null)
-      setResult(null)
-      setCopiedMode("none")
-    }
-  }, [target])
-
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!target) return
     const trimmed = tempPassword.trim()
     if (trimmed.length < 8) {
       setError("Temporary password must be at least 8 characters.")
@@ -117,13 +136,7 @@ export function ResetPasswordDialog({
   }
 
   return (
-    <Dialog
-      open={!!target}
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
-      <DialogContent className="sm:max-w-md">
+    <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound className="size-4 text-primary" />
@@ -287,6 +300,5 @@ export function ResetPasswordDialog({
           </form>
         )}
       </DialogContent>
-    </Dialog>
   )
 }
