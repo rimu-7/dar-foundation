@@ -25,6 +25,20 @@ export * from "./auth-schema.js"
 export const employeeCodeSequence = pgSequence("employee_code_sequence", {
   startWith: 2,
 })
+export interface AttendanceCheckoutEvent {
+  id: string
+  type: "check_out" | "undo_check_out"
+  at: string
+  locationMode?: "gps" | "manual" | null
+  locationLabel?: string | null
+  lat?: string | null
+  lng?: string | null
+  workedMinutes?: number
+  isEarly?: boolean
+  earlyMinutes?: number
+  reason?: string | null
+}
+
 export interface EmployeeHistorySnapshot {
   name: string
   employeeCode: string
@@ -150,6 +164,13 @@ export const attendanceRecords = pgTable(
     checkOutManualLocation: varchar("check_out_manual_location", {
       length: 255,
     }),
+    isEarlyCheckout: boolean("is_early_checkout").default(false).notNull(),
+    earlyCheckoutMinutes: integer("early_checkout_minutes").default(0).notNull(),
+    checkoutUndoCount: integer("checkout_undo_count").default(0).notNull(),
+    checkoutEvents: jsonb("checkout_events")
+      .$type<AttendanceCheckoutEvent[]>()
+      .$defaultFn(() => [])
+      .notNull(),
     notes: text("notes"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -170,6 +191,12 @@ export const attendanceRecords = pgTable(
     ),
     index("att_date_idx").on(table.attendanceDate),
     index("att_status_idx").on(table.status),
+    index("att_early_checkout_idx")
+      .on(table.attendanceDate)
+      .where(sql`${table.isEarlyCheckout} = true`),
+    index("att_undo_count_idx")
+      .on(table.attendanceDate)
+      .where(sql`${table.checkoutUndoCount} > 0`),
   ]
 )
 

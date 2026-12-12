@@ -50,7 +50,16 @@ export async function checkIn(
 
 export async function checkOut(
   input: z.infer<typeof locationPayloadSchema>
-): Promise<ActionResult<{ workedMinutes: number; areaName: string | null }>> {
+): Promise<
+  ActionResult<{
+    workedMinutes: number
+    areaName: string | null
+    isEarlyCheckout?: boolean
+    earlyCheckoutMinutes?: number
+    checkoutUndoCount?: number
+    canUndoCheckOut?: boolean
+  }>
+> {
   const parsed = locationPayloadSchema.safeParse(input)
   if (!parsed.success)
     return {
@@ -58,9 +67,36 @@ export async function checkOut(
       error: parsed.error.issues[0]?.message ?? "Please check the form values.",
     }
   input = parsed.data
-  return mutate<{ workedMinutes: number; areaName: string | null }>(
-    "/attendance/check-out",
+  return mutate<{
+    workedMinutes: number
+    areaName: string | null
+    isEarlyCheckout?: boolean
+    earlyCheckoutMinutes?: number
+    checkoutUndoCount?: number
+    canUndoCheckOut?: boolean
+  }>("/attendance/check-out", "POST", input)
+}
+
+const undoCheckOutSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Please explain why you are undoing check-out (min 5 characters).")
+    .max(300, "Reason must be 300 characters or less."),
+})
+
+export async function undoCheckOut(
+  input: z.infer<typeof undoCheckOutSchema>
+): Promise<ActionResult<{ undoCount: number; remainingUndos: number }>> {
+  const parsed = undoCheckOutSchema.safeParse(input)
+  if (!parsed.success)
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? "Please provide a brief reason.",
+    }
+  return mutate<{ undoCount: number; remainingUndos: number }>(
+    "/attendance/undo-check-out",
     "POST",
-    input
+    parsed.data
   )
 }

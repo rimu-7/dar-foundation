@@ -1,3 +1,17 @@
+export interface AttendanceCheckoutEvent {
+  id: string
+  type: "check_out" | "undo_check_out"
+  at: string
+  locationMode?: "gps" | "manual" | null
+  locationLabel?: string | null
+  lat?: string | null
+  lng?: string | null
+  workedMinutes?: number
+  isEarly?: boolean
+  earlyMinutes?: number
+  reason?: string | null
+}
+
 export interface AttendanceMapRecord {
   id: string
   employeeId: string
@@ -24,5 +38,9 @@ export interface AttendanceMapRecord {
   checkOutLng: string | null
   checkOutLocationMode: string | null
   checkOutManualLocation: string | null
+  isEarlyCheckout?: boolean
+  earlyCheckoutMinutes?: number
+  checkoutUndoCount?: number
+  checkoutEvents?: AttendanceCheckoutEvent[]
   notes: string | null
 }

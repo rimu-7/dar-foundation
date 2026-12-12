@@ -147,20 +147,55 @@ export function createLoaders(apiRequest: ApiRequest) {
     signal
   ) => {
     const query = new URLSearchParams()
-    for (const key of ["date", "page", "pageSize", "status"]) {
+    for (const key of [
+      "date",
+      "startDate",
+      "endDate",
+      "page",
+      "pageSize",
+      "status",
+      "departmentId",
+      "supervisorId",
+      "shiftId",
+      "locationMode",
+      "sort",
+    ]) {
       const value = params.get(key)
       if (value) query.set(key, value)
     }
     if (params.get("q")) query.set("search", params.get("q")!)
+    if (params.get("dept") && !query.has("departmentId"))
+      query.set("departmentId", params.get("dept")!)
+    if (params.get("sup") && !query.has("supervisorId"))
+      query.set("supervisorId", params.get("sup")!)
+    if (params.get("shift") && !query.has("shiftId"))
+      query.set("shiftId", params.get("shift")!)
+    if (params.get("loc") && !query.has("locationMode"))
+      query.set("locationMode", params.get("loc")!)
     const body = await apiRequest<{
       todayEat: string
       selectedDate: string
+      startDate?: string
+      endDate?: string
       myTodayAttendance: AttendanceData["todayOwnRecord"]
+      summary?: AttendanceData["summary"]
+      filterOptions?: AttendanceData["filterOptions"]
       records: AttendanceWireRecord[]
       mapPins: AttendanceWireRecord[]
       mapSummary: AttendanceData["mapSummary"]
       pagination: AttendanceData["pagination"]
-      filters: { date: string; status: string; search: string }
+      filters: {
+        date: string
+        startDate?: string
+        endDate?: string
+        status: string
+        search: string
+        departmentId?: string
+        supervisorId?: string
+        shiftId?: string
+        locationMode?: string
+        sort?: string
+      }
     }>(apiPath("/attendance", query), { signal })
     const history = body.records.map((row) => ({
       employeeEmail: "",
@@ -175,8 +210,11 @@ export function createLoaders(apiRequest: ApiRequest) {
     }))
     return {
       todayEat: body.todayEat,
-      startDate: body.selectedDate,
+      startDate: body.startDate ?? body.selectedDate,
+      endDate: body.endDate ?? body.selectedDate,
       todayOwnRecord: body.myTodayAttendance,
+      summary: body.summary,
+      filterOptions: body.filterOptions,
       history,
       mapRecords: body.mapPins.map((row) => ({
         ...row,
@@ -184,7 +222,17 @@ export function createLoaders(apiRequest: ApiRequest) {
       })) as AttendanceData["mapRecords"],
       mapSummary: body.mapSummary,
       pagination: body.pagination,
-      filters: { search: body.filters.search, status: body.filters.status },
+      filters: {
+        search: body.filters.search,
+        status: body.filters.status,
+        startDate: body.filters.startDate ?? body.filters.date,
+        endDate: body.filters.endDate ?? body.filters.date,
+        departmentId: body.filters.departmentId ?? "all",
+        supervisorId: body.filters.supervisorId ?? "all",
+        shiftId: body.filters.shiftId ?? "all",
+        locationMode: body.filters.locationMode ?? "all",
+        sort: body.filters.sort ?? "newest",
+      },
     }
   }
 

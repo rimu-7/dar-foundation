@@ -13,7 +13,10 @@ import type { DailyWinnerBookItem } from "./rankings"
 
 import type { ExportAnalyticsPayload } from "./analytics"
 
-import type { AttendanceMapRecord } from "./attendance"
+import type {
+  AttendanceCheckoutEvent,
+  AttendanceMapRecord,
+} from "./attendance"
 
 export interface DashboardPayload {
   pagination: Pagination
@@ -148,13 +151,36 @@ export interface EmployeesViewProps {
 
 export interface AttendanceViewProps {
   role: AppRole
+  hasAdminAccess?: boolean
   shiftLabel: string
   data: {
     todayEat: string
     startDate: string
+    endDate?: string
     filters: {
       search: string
       status: string
+      startDate?: string
+      endDate?: string
+      departmentId?: string
+      supervisorId?: string
+      shiftId?: string
+      locationMode?: string
+      sort?: string
+    }
+    summary?: {
+      totalCount: number
+      presentCount: number
+      lateCount: number
+      activeCount: number
+      checkedOutCount: number
+      earlyCheckoutCount: number
+      undoCount: number
+    }
+    filterOptions?: {
+      departments: Array<{ id: string; name: string; code: string }>
+      supervisors: Array<{ id: string; name: string; employeeCode: string }>
+      shifts: Array<{ id: string; name: string }>
     }
     todayOwnRecord: {
       id: string
@@ -171,6 +197,11 @@ export interface AttendanceViewProps {
       checkOutManualLocation?: string | null
       checkOutLat?: string | null
       checkOutLng?: string | null
+      isEarlyCheckout?: boolean
+      earlyCheckoutMinutes?: number
+      checkoutUndoCount?: number
+      canUndoCheckOut?: boolean
+      checkoutEvents?: AttendanceCheckoutEvent[]
     } | null
     mapSummary: { limit: number; count: number; mayBeTruncated: boolean }
     mapRecords: Array<AttendanceMapRecord & { departmentId: string }>

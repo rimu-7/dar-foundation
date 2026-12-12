@@ -69,7 +69,8 @@ import {
 } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import { checkIn, checkOut } from "@/lib/api/attendance"
+import { checkIn, checkOut, undoCheckOut } from "@/lib/api/attendance"
+import { API_ORIGIN } from "@/lib/api/client"
 import {
   getLocationConsent,
   getLocationConsentServerSnapshot,
@@ -77,20 +78,31 @@ import {
   subscribeLocationConsent,
 } from "@/lib/consent"
 import { isStaffRole } from "@/lib/permissions"
-import { formatDurationMinutes, formatEatTime } from "@/lib/timezone"
+import {
+  addDaysToDateString,
+  formatDurationMinutes,
+  formatEatDateTime,
+  formatEatTime,
+  getEatMonthRange,
+  getEatWeekRange,
+} from "@/lib/timezone"
 import {
   AlertCircle,
+  AlertTriangle,
   Building2,
   Calendar,
   CheckCircle2,
   Clock,
+  Download,
   FileText,
+  History,
   LocateFixed,
   LogIn,
   LogOut,
   MapPin,
   RotateCcw,
   Search,
+  Undo2,
   UserCheck,
 } from "lucide-react"
 import { useRouter } from "next/navigation"
@@ -98,14 +110,17 @@ import * as React from "react"
 
 export function AttendanceView({
   role,
+  hasAdminAccess = false,
   shiftLabel,
   data,
   rowHeaders,
 }: AttendanceViewProps & { rowHeaders: Record<string, React.ReactNode> }) {
   const canParticipate = isStaffRole(role)
+  const isAdminViewer = role === "super_admin" || Boolean(hasAdminAccess)
   const router = useRouter()
   const [isPending, startTransition] = React.useTransition()
   const [isFiltering, startFilterTransition] = React.useTransition()
+  const [isExporting, setIsExporting] = React.useState(false)
   const consent = React.useSyncExternalStore(
     subscribeLocationConsent,
     getLocationConsent,
@@ -113,7 +128,7 @@ export function AttendanceView({
   )
 
   const [feedback, setFeedback] = React.useState<{
-    type: "success" | "error"
+    type: "success" | "warning" | "error"
     title: string
     text: string
   } | null>(null)
@@ -131,10 +146,31 @@ export function AttendanceView({
   const [notes, setNotes] = React.useState("")
   const [gpsLoading, setGpsLoading] = React.useState(false)
 
+  // Undo check-out dialog state
+  const [undoOpen, setUndoOpen] = React.useState(false)
+  const [undoReason, setUndoReason] = React.useState("")
+  const [undoError, setUndoError] = React.useState<string | null>(null)
+
   // Filters & Map selection
   const [startDate, setStartDate] = useSyncedField(data.startDate)
+  const [endDate, setEndDate] = useSyncedField(data.endDate ?? data.startDate)
   const [searchQuery, setSearchQuery] = useSyncedField(data.filters.search)
   const [statusFilter, setStatusFilter] = useSyncedField(data.filters.status)
+  const [deptFilter, setDeptFilter] = useSyncedField(
+    data.filters.departmentId ?? "all"
+  )
+  const [supFilter, setSupFilter] = useSyncedField(
+    data.filters.supervisorId ?? "all"
+  )
+  const [shiftFilter, setShiftFilter] = useSyncedField(
+    data.filters.shiftId ?? "all"
+  )
+  const [locModeFilter, setLocModeFilter] = useSyncedField(
+    data.filters.locationMode ?? "all"
+  )
+  const [sortFilter, setSortFilter] = useSyncedField(
+    data.filters.sort ?? "newest"
+  )
   const [selectedMapRecordId, setSelectedMapRecordId] = React.useState<
     string | null
   >(null)
@@ -254,18 +290,50 @@ export function AttendanceView({
           })
           return
         }
+        const isEarly = Boolean(res.data.isEarlyCheckout)
+        const earlyMins = Number(res.data.earlyCheckoutMinutes ?? 0)
         setFeedback({
-          type: "success",
-          title: "Evening Check-Out completed",
-          text: res.data.areaName
-            ? `Checked out at ${res.data.areaName}. Worked ${formatDurationMinutes(res.data.workedMinutes)}.`
-            : `Fresh check-out GPS saved. Total worked today: ${formatDurationMinutes(res.data.workedMinutes)}.`,
+          type: isEarly ? "warning" : "success",
+          title: isEarly
+            ? `Early Check-Out recorded (${formatDurationMinutes(earlyMins)} early)`
+            : "Evening Check-Out completed",
+          text: isEarly
+            ? `Checked out before your shift ended (worked ${formatDurationMinutes(res.data.workedMinutes)}). If this was accidental, you can click "Undo Check-Out" below to reopen your shift.`
+            : res.data.areaName
+              ? `Checked out at ${res.data.areaName}. Worked ${formatDurationMinutes(res.data.workedMinutes)}.`
+              : `Fresh check-out GPS saved. Total worked today: ${formatDurationMinutes(res.data.workedMinutes)}.`,
         })
       }
 
       setManualLocation("")
       setNotes("")
       setFallbackModalType(null)
+      router.refresh()
+    })
+  }
+
+  function handleUndoCheckOutSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    setUndoError(null)
+    if (undoReason.trim().length < 5) {
+      setUndoError("Please enter a brief reason (at least 5 characters).")
+      return
+    }
+    startTransition(async () => {
+      const res = await undoCheckOut({ reason: undoReason.trim() })
+      if (!res.success) {
+        setUndoError(res.error)
+        return
+      }
+      setUndoOpen(false)
+      setUndoReason("")
+      setUndoError(null)
+      setFeedback({
+        type: "success",
+        title: "Check-Out undone — shift reopened",
+        text: `Your shift is active again. You can check out properly when your shift finishes (${res.data.remainingUndos} undo${res.data.remainingUndos === 1 ? "" : "s"} remaining today).`,
+      })
+      router.refresh()
     })
   }
 
@@ -328,30 +396,78 @@ export function AttendanceView({
     })
   }
 
-  const buildAttendanceUrl = React.useCallback(
-    (overrides?: { page?: number; pageSize?: number }) => {
+  const buildAttendanceParams = React.useCallback(
+    (overrides?: {
+      page?: number
+      pageSize?: number
+      startDate?: string
+      endDate?: string
+      status?: string
+      departmentId?: string
+      supervisorId?: string
+      shiftId?: string
+      locationMode?: string
+      sort?: string
+      search?: string
+    }) => {
       const params = new URLSearchParams()
-      params.set("date", startDate)
-      if (searchQuery.trim()) params.set("q", searchQuery.trim())
-      if (statusFilter !== "all") params.set("status", statusFilter)
+      const nextStart = overrides?.startDate ?? startDate
+      const nextEnd = isAdminViewer ? (overrides?.endDate ?? endDate) : nextStart
+      params.set("date", nextStart)
+      if (isAdminViewer && nextEnd && nextEnd !== nextStart) {
+        params.set("startDate", nextStart)
+        params.set("endDate", nextEnd)
+      }
+      const nextSearch = (overrides?.search ?? searchQuery).trim()
+      if (nextSearch) params.set("q", nextSearch)
+      const nextStatus = overrides?.status ?? statusFilter
+      if (nextStatus !== "all") params.set("status", nextStatus)
+
+      if (isAdminViewer) {
+        const nextDept = overrides?.departmentId ?? deptFilter
+        const nextSup = overrides?.supervisorId ?? supFilter
+        const nextShift = overrides?.shiftId ?? shiftFilter
+        const nextLoc = overrides?.locationMode ?? locModeFilter
+        const nextSort = overrides?.sort ?? sortFilter
+        if (nextDept !== "all") params.set("dept", nextDept)
+        if (nextSup !== "all") params.set("sup", nextSup)
+        if (nextShift !== "all") params.set("shift", nextShift)
+        if (nextLoc !== "all") params.set("loc", nextLoc)
+        if (nextSort !== "newest") params.set("sort", nextSort)
+      }
+
       params.set("page", String(overrides?.page ?? data.pagination.page))
       params.set(
         "pageSize",
         String(overrides?.pageSize ?? data.pagination.pageSize)
       )
-      return `/attendance?${params.toString()}`
+      return params
     },
     [
+      isAdminViewer,
       startDate,
+      endDate,
       searchQuery,
       statusFilter,
+      deptFilter,
+      supFilter,
+      shiftFilter,
+      locModeFilter,
+      sortFilter,
       data.pagination.page,
       data.pagination.pageSize,
     ]
   )
 
+  const buildAttendanceUrl = React.useCallback(
+    (
+      overrides?: Parameters<typeof buildAttendanceParams>[0]
+    ) => `/attendance?${buildAttendanceParams(overrides).toString()}`,
+    [buildAttendanceParams]
+  )
+
   const navigateWithFilters = React.useCallback(
-    (overrides?: { page?: number; pageSize?: number }) => {
+    (overrides?: Parameters<typeof buildAttendanceParams>[0]) => {
       startFilterTransition(() => router.push(buildAttendanceUrl(overrides)))
     },
     [buildAttendanceUrl, router]
@@ -362,9 +478,104 @@ export function AttendanceView({
     navigateWithFilters({ page: 1 })
   }
 
+  function applyDatePreset(preset: "today" | "yesterday" | "week" | "month") {
+    let nextStart = data.todayEat
+    let nextEnd = data.todayEat
+    if (preset === "yesterday") {
+      nextStart = addDaysToDateString(data.todayEat, -1)
+      nextEnd = nextStart
+    } else if (preset === "week") {
+      const range = getEatWeekRange(data.todayEat)
+      nextStart = range.start
+      nextEnd = range.end
+    } else if (preset === "month") {
+      const range = getEatMonthRange(data.todayEat)
+      nextStart = range.start
+      nextEnd = range.end
+    }
+    setStartDate(nextStart)
+    setEndDate(nextEnd)
+    navigateWithFilters({ startDate: nextStart, endDate: nextEnd, page: 1 })
+  }
+
+  async function handleExportCsv() {
+    if (!isAdminViewer || isExporting) return
+    setIsExporting(true)
+    try {
+      const params = buildAttendanceParams({ page: 1 })
+      params.delete("page")
+      params.delete("pageSize")
+      const searchVal = params.get("q")
+      if (searchVal) {
+        params.set("search", searchVal)
+        params.delete("q")
+      }
+      const deptVal = params.get("dept")
+      if (deptVal) {
+        params.set("departmentId", deptVal)
+        params.delete("dept")
+      }
+      const supVal = params.get("sup")
+      if (supVal) {
+        params.set("supervisorId", supVal)
+        params.delete("sup")
+      }
+      const shiftVal = params.get("shift")
+      if (shiftVal) {
+        params.set("shiftId", shiftVal)
+        params.delete("shift")
+      }
+      const locVal = params.get("loc")
+      if (locVal) {
+        params.set("locationMode", locVal)
+        params.delete("loc")
+      }
+
+      const res = await fetch(
+        `${API_ORIGIN}/api/v1/attendance/export?${params.toString()}`,
+        { credentials: "include" }
+      )
+      if (!res.ok) {
+        setFeedback({
+          type: "error",
+          title: "Export failed",
+          text: "Unable to export attendance CSV right now. Please try again.",
+        })
+        return
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download =
+        startDate === endDate
+          ? `attendance-${startDate}.csv`
+          : `attendance-${startDate}-to-${endDate}.csv`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      setFeedback({
+        type: "error",
+        title: "Export failed",
+        text: "Network error while exporting attendance CSV.",
+      })
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
   function resetFilters() {
+    setStartDate(data.todayEat)
+    setEndDate(data.todayEat)
     setSearchQuery("")
     setStatusFilter("all")
+    setDeptFilter("all")
+    setSupFilter("all")
+    setShiftFilter("all")
+    setLocModeFilter("all")
+    setSortFilter("newest")
     setSelectedMapRecordId(null)
     startFilterTransition(() => {
       router.push(
@@ -377,6 +588,7 @@ export function AttendanceView({
 
   // Keep Map pins responsive to client filter inputs while History stays SQL-paginated
   const visibleMapRecords = React.useMemo(() => {
+    if (!isAdminViewer) return []
     const q = searchQuery.trim().toLowerCase()
     return data.mapRecords.filter((row) => {
       if (q) {
@@ -392,9 +604,13 @@ export function AttendanceView({
       if (statusFilter === "late" && row.status !== "late") return false
       if (statusFilter === "checked_out" && !row.checkOutAt) return false
       if (statusFilter === "active" && row.checkOutAt) return false
+      if (statusFilter === "early_checkout" && !row.isEarlyCheckout)
+        return false
+      if (statusFilter === "has_undo" && !(row.checkoutUndoCount ?? 0))
+        return false
       return true
     })
-  }, [data.mapRecords, searchQuery, statusFilter])
+  }, [isAdminViewer, data.mapRecords, searchQuery, statusFilter])
 
   const { page, pageSize, totalCount, totalPages } = data.pagination
   const rangeStart = totalCount === 0 ? 0 : (page - 1) * pageSize + 1
@@ -411,26 +627,117 @@ export function AttendanceView({
   const todayRec = data.todayOwnRecord
   const canCheckIn = !todayRec?.checkInAt
   const canCheckOut = Boolean(todayRec?.checkInAt && !todayRec?.checkOutAt)
-  const hasFiltersActive = Boolean(searchQuery.trim()) || statusFilter !== "all"
+  const hasFiltersActive =
+    Boolean(searchQuery.trim()) ||
+    statusFilter !== "all" ||
+    startDate !== data.todayEat ||
+    (isAdminViewer &&
+      (endDate !== startDate ||
+        deptFilter !== "all" ||
+        supFilter !== "all" ||
+        shiftFilter !== "all" ||
+        locModeFilter !== "all" ||
+        sortFilter !== "newest"))
+  const filterOptions = data.filterOptions ?? {
+    departments: [],
+    supervisors: [],
+    shifts: [],
+  }
+  const summary = data.summary
 
   return (
     <div className="space-y-6">
-      {data.mapSummary.mayBeTruncated && (
+      {isAdminViewer && data.mapSummary.mayBeTruncated && (
         <p role="status" className="text-sm text-muted-foreground">
           Showing the first {data.mapSummary.limit} matching GPS check-ins.
           Narrow the filters to see other locations.
         </p>
       )}
       {feedback && (
-        <Alert variant={feedback.type === "error" ? "destructive" : "default"}>
+        <Alert
+          variant={feedback.type === "error" ? "destructive" : "default"}
+          className={
+            feedback.type === "warning"
+              ? "border-amber-500/50 bg-amber-500/10 text-amber-950 dark:text-amber-100"
+              : undefined
+          }
+        >
           {feedback.type === "error" ? (
             <AlertCircle />
+          ) : feedback.type === "warning" ? (
+            <AlertTriangle className="text-amber-600 dark:text-amber-400" />
           ) : (
             <CheckCircle2 className="text-primary" />
           )}
           <AlertTitle>{feedback.title}</AlertTitle>
           <AlertDescription>{feedback.text}</AlertDescription>
         </Alert>
+      )}
+
+      {isAdminViewer && summary && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          {[
+            {
+              key: "all",
+              label: "Total Logs",
+              value: summary.totalCount,
+              tone: "border-border bg-card",
+            },
+            {
+              key: "present",
+              label: "On Time",
+              value: summary.presentCount,
+              tone: "border-emerald-500/30 bg-emerald-500/5",
+            },
+            {
+              key: "late",
+              label: "Late Arrivals",
+              value: summary.lateCount,
+              tone: "border-destructive/30 bg-destructive/5",
+            },
+            {
+              key: "active",
+              label: "Active Shift",
+              value: summary.activeCount,
+              tone: "border-primary/30 bg-primary/5",
+            },
+            {
+              key: "early_checkout",
+              label: "Early Check-Outs",
+              value: summary.earlyCheckoutCount,
+              tone: "border-amber-500/50 bg-amber-500/10",
+            },
+            {
+              key: "has_undo",
+              label: "Undone Check-Outs",
+              value: summary.undoCount,
+              tone: "border-orange-500/40 bg-orange-500/10",
+            },
+          ].map((stat) => {
+            const active = statusFilter === stat.key
+            return (
+              <button
+                key={stat.key}
+                type="button"
+                disabled={isFiltering}
+                onClick={() => {
+                  setStatusFilter(stat.key)
+                  navigateWithFilters({ status: stat.key, page: 1 })
+                }}
+                className={`rounded-xl border p-3 text-left transition hover:shadow-xs ${stat.tone} ${
+                  active ? "ring-2 ring-primary ring-offset-1" : ""
+                }`}
+              >
+                <div className="text-xs text-muted-foreground">
+                  {stat.label}
+                </div>
+                <div className="mt-1 text-2xl font-semibold tabular-nums">
+                  {stat.value}
+                </div>
+              </button>
+            )
+          })}
+        </div>
       )}
 
       <div
@@ -673,50 +980,203 @@ export function AttendanceView({
               </Dialog>
 
               {todayRec?.checkInAt && todayRec?.checkOutAt && (
-                <Alert>
-                  <CheckCircle2 className="text-primary" />
-                  <AlertTitle>Today&apos;s attendance completed</AlertTitle>
-                  <AlertDescription>
-                    Status: {todayRec.status.toUpperCase()} · Worked{" "}
-                    {formatDurationMinutes(todayRec.workedMinutes)}.
+                <Alert
+                  className={
+                    todayRec.isEarlyCheckout
+                      ? "border-amber-500/60 bg-amber-500/10"
+                      : undefined
+                  }
+                >
+                  {todayRec.isEarlyCheckout ? (
+                    <AlertTriangle className="text-amber-600 dark:text-amber-400" />
+                  ) : (
+                    <CheckCircle2 className="text-primary" />
+                  )}
+                  <AlertTitle>
+                    {todayRec.isEarlyCheckout
+                      ? `Early Check-Out (${formatDurationMinutes(todayRec.earlyCheckoutMinutes ?? 0)} before shift end)`
+                      : "Today's attendance completed"}
+                  </AlertTitle>
+                  <AlertDescription className="space-y-2.5">
+                    <div>
+                      Status: {todayRec.status.toUpperCase()} · Worked{" "}
+                      {formatDurationMinutes(todayRec.workedMinutes)}
+                      {todayRec.checkoutUndoCount
+                        ? ` · Undone ${todayRec.checkoutUndoCount}× today`
+                        : ""}
+                      .
+                    </div>
+                    {todayRec.canUndoCheckOut && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isPending}
+                          onClick={() => {
+                            setUndoError(null)
+                            setUndoReason("")
+                            setUndoOpen(true)
+                          }}
+                          className="border-amber-500/60 bg-background hover:bg-amber-500/15"
+                        >
+                          <Undo2 />
+                          <span>Undo Check-Out &amp; Reopen Shift</span>
+                        </Button>
+                        <span className="text-xs text-muted-foreground">
+                          Checked out by mistake? Reopen your shift ({2 - (todayRec.checkoutUndoCount ?? 0)} left today).
+                        </span>
+                      </div>
+                    )}
                   </AlertDescription>
                 </Alert>
               )}
+
+              <Dialog
+                open={undoOpen}
+                onOpenChange={(open) => {
+                  if (!open && !isPending) setUndoOpen(false)
+                }}
+              >
+                <DialogContent className="sm:max-w-md">
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <Undo2 className="size-4 text-amber-600 dark:text-amber-400" />
+                      <span>Undo Check-Out &amp; Reopen Shift?</span>
+                    </DialogTitle>
+                    <DialogDescription>
+                      This reopens your active shift so you can check out again
+                      later. Your original check-out and this undo reason will
+                      stay saved in the admin attendance log.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <form onSubmit={handleUndoCheckOutSubmit}>
+                    <FieldGroup className="gap-4">
+                      {undoError && (
+                        <Alert variant="destructive">
+                          <AlertCircle />
+                          <AlertDescription>{undoError}</AlertDescription>
+                        </Alert>
+                      )}
+                      <Field>
+                        <FieldLabel htmlFor="undo-checkout-reason">
+                          Reason for Undoing Check-Out
+                        </FieldLabel>
+                        <Textarea
+                          id="undo-checkout-reason"
+                          rows={3}
+                          value={undoReason}
+                          onChange={(e) => setUndoReason(e.target.value)}
+                          placeholder="e.g. Tapped check-out accidentally while wrapping up morning visit..."
+                          required
+                        />
+                        <FieldDescription>
+                          Required for admin transparency (at least 5
+                          characters).
+                        </FieldDescription>
+                      </Field>
+                      <DialogFooter>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={isPending}
+                          onClick={() => setUndoOpen(false)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="submit"
+                          disabled={isPending || undoReason.trim().length < 5}
+                        >
+                          {isPending ? <Spinner /> : <Undo2 />}
+                          <span>
+                            {isPending ? "Reopening Shift..." : "Confirm Undo"}
+                          </span>
+                        </Button>
+                      </DialogFooter>
+                    </FieldGroup>
+                  </form>
+                </DialogContent>
+              </Dialog>
             </CardContent>
           </Card>
         )}
 
         <Card className="shadow-xs">
-          <CardHeader className="flex flex-row items-start justify-between gap-2">
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <CardTitle className="text-base">
-                Search &amp; Filter Map &amp; Logs
+                {isAdminViewer
+                  ? "Search, Filter & Export Attendance"
+                  : "Search & Filter Attendance Logs"}
               </CardTitle>
               <CardDescription>
-                Search by name, email, DCF ID, or area name and filter across
-                both the map and attendance history
+                {isAdminViewer
+                  ? "Filter by date range, department, supervisor, shift, location mode, or early check-outs across both the map and logs."
+                  : "Filter attendance logs by date, status, or staff details."}
               </CardDescription>
             </div>
-            {hasFiltersActive && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={resetFilters}
-                disabled={isFiltering}
-              >
-                <RotateCcw />
-                <span>Reset</span>
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {isAdminViewer && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isExporting || isFiltering}
+                  onClick={() => void handleExportCsv()}
+                >
+                  {isExporting ? <Spinner /> : <Download />}
+                  <span>{isExporting ? "Exporting..." : "Export CSV"}</span>
+                </Button>
+              )}
+              {hasFiltersActive && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={resetFilters}
+                  disabled={isFiltering}
+                >
+                  <RotateCcw />
+                  <span>Reset</span>
+                </Button>
+              )}
+            </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-4">
+            {isAdminViewer && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs text-muted-foreground">
+                  Quick range:
+                </span>
+                {(
+                  [
+                    ["today", "Today"],
+                    ["yesterday", "Yesterday"],
+                    ["week", "This Week"],
+                    ["month", "This Month"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <Button
+                    key={key}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isFiltering}
+                    onClick={() => applyDatePreset(key)}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            )}
+
             <form onSubmit={applyFilters}>
               <FieldGroup className="gap-3.5">
                 {role !== "employee" && (
                   <Field>
                     <FieldLabel htmlFor="att-search">
-                      Search Staff or Area
+                      Search Staff, Department, or Area
                     </FieldLabel>
                     <InputGroup>
                       <InputGroupAddon align="inline-start">
@@ -726,53 +1186,252 @@ export function AttendanceView({
                         id="att-search"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search by name, email, DCF ID, or area..."
+                        placeholder="Search by name, email, DCF ID, department, or area..."
                       />
                     </InputGroup>
                   </Field>
                 )}
 
-                <Field>
-                  <FieldLabel htmlFor="att-date">Attendance Date</FieldLabel>
-                  <Input
-                    id="att-date"
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => {
-                      setStartDate(e.target.value)
-                    }}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel>Attendance Status</FieldLabel>
-                  <Select
-                    value={statusFilter}
-                    onValueChange={(value) => {
-                      if (value) setStatusFilter(value)
-                    }}
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue>
-                        {(
-                          {
-                            all: "All Statuses",
-                            present: "Present (On Time)",
-                            late: "Late Arrivals",
-                            checked_out: "Checked Out",
-                            active: "Active Shift Only",
-                          } as Record<string, string>
-                        )[statusFilter] ?? "All Statuses"}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Statuses</SelectItem>
-                      <SelectItem value="present">Present (On Time)</SelectItem>
-                      <SelectItem value="late">Late Arrivals</SelectItem>
-                      <SelectItem value="checked_out">Checked Out</SelectItem>
-                      <SelectItem value="active">Active Shift Only</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
+                <div
+                  className={
+                    isAdminViewer
+                      ? "grid gap-3 sm:grid-cols-2"
+                      : "grid gap-3"
+                  }
+                >
+                  <Field>
+                    <FieldLabel htmlFor="att-date">
+                      {isAdminViewer ? "From Date" : "Attendance Date"}
+                    </FieldLabel>
+                    <Input
+                      id="att-date"
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setStartDate(val)
+                        if (!isAdminViewer || val > endDate) setEndDate(val)
+                      }}
+                    />
+                  </Field>
+                  {isAdminViewer && (
+                    <Field>
+                      <FieldLabel htmlFor="att-end-date">To Date</FieldLabel>
+                      <Input
+                        id="att-end-date"
+                        type="date"
+                        value={endDate}
+                        min={startDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                      />
+                    </Field>
+                  )}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel>Attendance Status</FieldLabel>
+                    <Select
+                      value={statusFilter}
+                      onValueChange={(value) => {
+                        if (value) setStatusFilter(value)
+                      }}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue>
+                          {(
+                            {
+                              all: "All Statuses",
+                              present: "Present (On Time)",
+                              late: "Late Arrivals",
+                              checked_out: "Checked Out",
+                              active: "Active Shift Only",
+                              early_checkout: "Early Check-Outs",
+                              has_undo: "Has Undo History",
+                            } as Record<string, string>
+                          )[statusFilter] ?? "All Statuses"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Statuses</SelectItem>
+                        <SelectItem value="present">
+                          Present (On Time)
+                        </SelectItem>
+                        <SelectItem value="late">Late Arrivals</SelectItem>
+                        <SelectItem value="checked_out">Checked Out</SelectItem>
+                        <SelectItem value="active">
+                          Active Shift Only
+                        </SelectItem>
+                        <SelectItem value="early_checkout">
+                          Early Check-Outs
+                        </SelectItem>
+                        <SelectItem value="has_undo">
+                          Has Undo History
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+
+                  {isAdminViewer && (
+                    <Field>
+                      <FieldLabel>Location Mode</FieldLabel>
+                      <Select
+                        value={locModeFilter}
+                        onValueChange={(value) => {
+                          if (value) setLocModeFilter(value)
+                        }}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue>
+                            {(
+                              {
+                                all: "All Modes",
+                                gps: "GPS Verified",
+                                manual: "Manual Location",
+                              } as Record<string, string>
+                            )[locModeFilter] ?? "All Modes"}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Modes</SelectItem>
+                          <SelectItem value="gps">GPS Verified</SelectItem>
+                          <SelectItem value="manual">
+                            Manual Location
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  )}
+                </div>
+
+                {isAdminViewer && (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <Field>
+                      <FieldLabel>Department</FieldLabel>
+                      <Select
+                        value={deptFilter}
+                        onValueChange={(value) => {
+                          if (value) setDeptFilter(value)
+                        }}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue>
+                            {deptFilter === "all"
+                              ? "All Departments"
+                              : (filterOptions.departments.find(
+                                  (d) => d.id === deptFilter
+                                )?.name ?? "Department")}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Departments</SelectItem>
+                          {filterOptions.departments.map((d) => (
+                            <SelectItem key={d.id} value={d.id}>
+                              {d.name} ({d.code})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+
+                    <Field>
+                      <FieldLabel>Supervisor</FieldLabel>
+                      <Select
+                        value={supFilter}
+                        onValueChange={(value) => {
+                          if (value) setSupFilter(value)
+                        }}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue>
+                            {supFilter === "all"
+                              ? "All Supervisors"
+                              : (filterOptions.supervisors.find(
+                                  (s) => s.id === supFilter
+                                )?.name ?? "Supervisor")}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Supervisors</SelectItem>
+                          {filterOptions.supervisors.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              {s.name} ({s.employeeCode})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+
+                    <Field>
+                      <FieldLabel>Shift</FieldLabel>
+                      <Select
+                        value={shiftFilter}
+                        onValueChange={(value) => {
+                          if (value) setShiftFilter(value)
+                        }}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue>
+                            {shiftFilter === "all"
+                              ? "All Shifts"
+                              : (filterOptions.shifts.find(
+                                  (s) => s.id === shiftFilter
+                                )?.name ?? "Shift")}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Shifts</SelectItem>
+                          {filterOptions.shifts.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              {s.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+
+                    <Field>
+                      <FieldLabel>Sort By</FieldLabel>
+                      <Select
+                        value={sortFilter}
+                        onValueChange={(value) => {
+                          if (value) setSortFilter(value)
+                        }}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue>
+                            {(
+                              {
+                                newest: "Newest Check-In",
+                                earliest: "Earliest Check-In",
+                                most_late: "Most Late Minutes",
+                                most_worked: "Most Worked Time",
+                                code_asc: "Employee Code (A–Z)",
+                              } as Record<string, string>
+                            )[sortFilter] ?? "Newest Check-In"}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="newest">
+                            Newest Check-In
+                          </SelectItem>
+                          <SelectItem value="earliest">
+                            Earliest Check-In
+                          </SelectItem>
+                          <SelectItem value="most_late">
+                            Most Late Minutes
+                          </SelectItem>
+                          <SelectItem value="most_worked">
+                            Most Worked Time
+                          </SelectItem>
+                          <SelectItem value="code_asc">
+                            Employee Code (A–Z)
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  </div>
+                )}
 
                 <Button type="submit" variant="outline" disabled={isFiltering}>
                   {isFiltering ? <Spinner /> : <Clock />}
@@ -786,7 +1445,7 @@ export function AttendanceView({
         </Card>
       </div>
 
-      {role !== "employee" && (
+      {isAdminViewer && (
         <div ref={mapSectionRef}>
           <AttendanceMap
             records={visibleMapRecords}
@@ -808,8 +1467,14 @@ export function AttendanceView({
                 {rangeStart}–{rangeEnd}
               </strong>{" "}
               of <strong className="text-foreground">{totalCount}</strong> logs
-              for {data.startDate} (EAT) · Map shows up to 100 matching GPS
-              check-ins
+              for{" "}
+              {data.endDate && data.endDate !== data.startDate
+                ? `${data.startDate} to ${data.endDate}`
+                : data.startDate}{" "}
+              (EAT)
+              {isAdminViewer
+                ? " · Map shows up to 100 matching GPS check-ins"
+                : ""}
             </CardDescription>
           </div>
           {isFiltering && (
@@ -863,7 +1528,17 @@ export function AttendanceView({
                     ? `GPS ${Number(row.checkInLat).toFixed(4)}, ${Number(row.checkInLng).toFixed(4)}`
                     : "—")
                 return (
-                  <AccordionItem key={row.id} value={row.id}>
+                  <AccordionItem
+                    key={row.id}
+                    value={row.id}
+                    className={
+                      row.isEarlyCheckout
+                        ? "border-l-4 border-l-amber-500 bg-amber-500/5"
+                        : row.checkoutUndoCount
+                          ? "border-l-4 border-l-orange-400/80 bg-orange-500/5"
+                          : undefined
+                    }
+                  >
                     <AccordionTrigger className="items-center gap-3 px-3 py-3.5 hover:bg-muted/30 hover:no-underline sm:px-4">
                       {rowHeaders[row.id]}
                     </AccordionTrigger>
@@ -946,7 +1621,69 @@ export function AttendanceView({
                           </div>
                         )}
 
-                        {role !== "employee" && hasGps && (
+                        {row.checkoutEvents &&
+                          row.checkoutEvents.length > 0 && (
+                            <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/5 p-3 text-xs">
+                              <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                                <History className="size-3.5 text-amber-600 dark:text-amber-400" />
+                                <span>
+                                  Check-Out &amp; Undo History (
+                                  {row.checkoutEvents.length})
+                                </span>
+                              </div>
+                              <ol className="space-y-1.5">
+                                {row.checkoutEvents.map((ev) => (
+                                  <li
+                                    key={ev.id}
+                                    className="flex flex-wrap items-baseline justify-between gap-2 rounded-md border border-border/60 bg-background/80 px-2.5 py-1.5"
+                                  >
+                                    <div className="space-y-0.5">
+                                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                                        {ev.type === "undo_check_out" ? (
+                                          <Badge
+                                            variant="outline"
+                                            className="border-orange-500/50 bg-orange-500/10 text-orange-800 dark:text-orange-300"
+                                          >
+                                            Undo Check-Out
+                                          </Badge>
+                                        ) : ev.isEarly ? (
+                                          <Badge
+                                            variant="outline"
+                                            className="border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                          >
+                                            Early Check-Out (-
+                                            {formatDurationMinutes(
+                                              ev.earlyMinutes ?? 0
+                                            )}
+                                            )
+                                          </Badge>
+                                        ) : (
+                                          <Badge variant="secondary">
+                                            Check-Out
+                                          </Badge>
+                                        )}
+                                        {ev.locationLabel && (
+                                          <span className="text-muted-foreground">
+                                            · {ev.locationLabel}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {ev.reason && (
+                                        <p className="text-muted-foreground">
+                                          Reason: {ev.reason}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <span className="font-mono text-[11px] text-muted-foreground">
+                                      {formatEatDateTime(ev.at)}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ol>
+                            </div>
+                          )}
+
+                        {isAdminViewer && hasGps && (
                           <div className="flex justify-end pt-1">
                             <Button
                               type="button"

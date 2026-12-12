@@ -4,6 +4,7 @@ import { Hono } from "hono"
 import { PgDialect } from "drizzle-orm/pg-core"
 import { pgClient } from "../src/db/index.js"
 import { buildScopedProfileCondition } from "../src/lib/scoping.js"
+import { computeEarlyCheckoutMinutes } from "../src/lib/timezone.js"
 import { type AppRole } from "../src/lib/permissions.js"
 import {
   type AppBindings,
@@ -158,11 +159,18 @@ test("only Super Admin can permanently delete employees and cannot self-delete",
   assert.equal(selfDelete.status, 400)
 })
 
-test("supervisors cannot force-stop or trim location sessions while employees cannot read live locations", async () => {
-  const empRead = await app.request("/admin/locations/live", {
-    headers: { "x-test-role": "employee" },
-  })
-  assert.equal(empRead.status, 403)
+test("live location map endpoints and attendance CSV export are restricted to Super Admin and promoted Supervisor Admins", async () => {
+  for (const role of ["employee", "supervisor"] as const) {
+    const liveRead = await app.request("/admin/locations/live", {
+      headers: { "x-test-role": role },
+    })
+    assert.equal(liveRead.status, 403)
+
+    const csvExport = await app.request("/attendance/export", {
+      headers: { "x-test-role": role },
+    })
+    assert.equal(csvExport.status, 403)
+  }
 
   const supStop = await app.request(
     "/admin/locations/sessions/00000000-0000-4000-8000-000000000000/stop",
@@ -175,6 +183,68 @@ test("supervisors cannot force-stop or trim location sessions while employees ca
 
   const anonDept = await app.request("/departments/dept-gen-ops-001")
   assert.equal(anonDept.status, 401)
+})
+
+test("early checkout detection and undo-check-out guard enforce shift boundaries and required reason", async () => {
+  const fixedShift = {
+    startTime: "08:00",
+    endTime: "17:00",
+    isFlexible: false,
+    requiredDailyMinutes: 480,
+  }
+  const earlyOut = new Date("2026-12-12T15:30:00+03:00")
+  assert.equal(
+    computeEarlyCheckoutMinutes(earlyOut, fixedShift, 450, "2026-12-12"),
+    90
+  )
+  const onTimeOut = new Date("2026-12-12T17:05:00+03:00")
+  assert.equal(
+    computeEarlyCheckoutMinutes(onTimeOut, fixedShift, 545, "2026-12-12"),
+    0
+  )
+
+  const flexShift = {
+    startTime: "08:00",
+    endTime: "17:00",
+    isFlexible: true,
+    requiredDailyMinutes: 480,
+  }
+  assert.equal(
+    computeEarlyCheckoutMinutes(earlyOut, flexShift, 420, "2026-12-12"),
+    60
+  )
+  assert.equal(
+    computeEarlyCheckoutMinutes(onTimeOut, flexShift, 490, "2026-12-12"),
+    0
+  )
+  assert.equal(
+    computeEarlyCheckoutMinutes(earlyOut, null, 68, "2026-12-12"),
+    412
+  )
+  assert.equal(
+    computeEarlyCheckoutMinutes(onTimeOut, null, 480, "2026-12-12"),
+    0
+  )
+
+  const adminUndo = await app.request("/attendance/undo-check-out", {
+    method: "POST",
+    headers: {
+      "x-test-role": "super_admin",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ reason: "Testing admin block" }),
+  })
+  assert.equal(adminUndo.status, 403)
+
+  const shortReasonUndo = await app.request("/attendance/undo-check-out", {
+    method: "POST",
+    headers: {
+      "x-test-role": "employee",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ reason: "oops" }),
+  })
+  assert.equal(shortReasonUndo.status, 400)
 })
 
 test("delegated admin supervisors retain staff workflows, gain org-wide grading and admin routes, and cannot modify their own shift", async () => {

@@ -1,6 +1,12 @@
+"use client"
+
+import * as React from "react"
 import { Accordion as AccordionPrimitive } from "@base-ui/react/accordion"
 import { cn } from "cn"
-import { ChevronDownIcon, ChevronUpIcon } from "lucide-react"
+import { ChevronDownIcon } from "lucide-react"
+
+const INTERACTIVE_SELECTOR =
+  "a, button, input, select, textarea, label, [role='button'], [role='link'], [data-accordion-ignore]"
 
 function Accordion({ className, ...props }: AccordionPrimitive.Root.Props) {
   return (
@@ -19,7 +25,10 @@ function AccordionItem({ className, ...props }: AccordionPrimitive.Item.Props) {
   return (
     <AccordionPrimitive.Item
       data-slot="accordion-item"
-      className={cn("not-last:border-b data-open:bg-muted/50", className)}
+      className={cn(
+        "transition-colors not-last:border-b data-open:bg-muted/35",
+        className
+      )}
       {...props}
     />
   )
@@ -30,6 +39,20 @@ function AccordionTrigger({
   children,
   ...props
 }: AccordionPrimitive.Trigger.Props) {
+  const triggerRef = React.useRef<HTMLButtonElement>(null)
+
+  function handleRowClick(event: React.MouseEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement | null
+    if (!target) return
+    // Let links, buttons, inputs, or the native trigger button handle their own clicks
+    if (target.closest(INTERACTIVE_SELECTOR)) return
+    // Don't toggle if the user is highlighting text to copy
+    const selection =
+      typeof window !== "undefined" ? window.getSelection()?.toString() : ""
+    if (selection && selection.length > 0) return
+    triggerRef.current?.click()
+  }
+
   return (
     <AccordionPrimitive.Header
       render={<div />}
@@ -38,20 +61,21 @@ function AccordionTrigger({
       className="flex w-full min-w-0"
     >
       <div
+        onClick={handleRowClick}
         className={cn(
-          "group/accordion-trigger flex w-full min-w-0 items-start justify-between gap-3 p-4",
+          "group/accordion-trigger flex w-full min-w-0 cursor-pointer items-center justify-between gap-3 p-4 transition-colors hover:bg-muted/40",
           className
         )}
       >
         <div className="min-w-0 flex-1">{children}</div>
         <AccordionPrimitive.Trigger
+          ref={triggerRef}
           data-slot="accordion-trigger"
           aria-label="Toggle details"
-          className="group/details mt-0.5 flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:size-8"
+          className="group/details flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors group-hover/accordion-trigger:bg-muted/80 group-hover/accordion-trigger:text-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:size-8"
           {...props}
         >
-          <ChevronDownIcon className="size-4 group-aria-expanded/details:hidden" />
-          <ChevronUpIcon className="hidden size-4 group-aria-expanded/details:inline" />
+          <ChevronDownIcon className="size-4 transition-transform duration-200 group-aria-expanded/details:rotate-180" />
         </AccordionPrimitive.Trigger>
       </div>
     </AccordionPrimitive.Header>

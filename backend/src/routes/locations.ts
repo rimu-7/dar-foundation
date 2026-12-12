@@ -29,7 +29,6 @@ import {
   type AppBindings,
   isOwnerSuperAdmin,
   requireAdminAccess,
-  requireRole,
 } from "../middleware/auth.js"
 import { env } from "../lib/env.js"
 import {
@@ -47,7 +46,7 @@ import {
 import { getEatDateString } from "../lib/timezone.js"
 
 export const adminLocationRoutes = new Hono<AppBindings>()
-adminLocationRoutes.use("*", requireRole(["super_admin", "supervisor"]))
+adminLocationRoutes.use("*", requireAdminAccess())
 adminLocationRoutes.use("*", async (c, next) => {
   c.header("Cache-Control", "private, no-store")
   await next()

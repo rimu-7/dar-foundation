@@ -203,11 +203,11 @@ function getPortalRouteMeta(
     return {
       title: "Attendance Tracking",
       subtitle:
-        role === "super_admin"
-          ? "Review employee attendance, check-in locations, and attendance history."
+        role === "super_admin" || hasAdminAccess
+          ? "Review organization-wide attendance, GPS check-in map, early check-outs, and exportable logs."
           : role === "supervisor"
-            ? "Record your own check-in/out and inspect every employee's GPS locations and attendance logs."
-            : "GPS or manual check-in/out, a check-in location map, and attendance logs.",
+            ? "Record your own check-in/out and review staff attendance logs."
+            : "GPS or manual check-in/out and your personal attendance history.",
     }
   }
   if (pathname.startsWith("/reports/daily")) {

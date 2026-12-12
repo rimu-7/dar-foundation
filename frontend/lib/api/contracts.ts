@@ -232,7 +232,44 @@ const contracts = {
   attendance: z.object({
     todayEat: z.string(),
     startDate: z.string(),
-    filters: z.object({ search: z.string(), status: z.string() }),
+    endDate: z.string().optional(),
+    filters: z.object({
+      search: z.string(),
+      status: z.string(),
+      startDate: z.string().optional(),
+      endDate: z.string().optional(),
+      departmentId: z.string().optional(),
+      supervisorId: z.string().optional(),
+      shiftId: z.string().optional(),
+      locationMode: z.string().optional(),
+      sort: z.string().optional(),
+    }),
+    summary: z
+      .object({
+        totalCount: z.number().finite(),
+        presentCount: z.number().finite(),
+        lateCount: z.number().finite(),
+        activeCount: z.number().finite(),
+        checkedOutCount: z.number().finite(),
+        earlyCheckoutCount: z.number().finite(),
+        undoCount: z.number().finite(),
+      })
+      .optional(),
+    filterOptions: z
+      .object({
+        departments: z.array(
+          z.object({ id: z.string(), name: z.string(), code: z.string() })
+        ),
+        supervisors: z.array(
+          z.object({
+            id: z.string(),
+            name: z.string(),
+            employeeCode: z.string(),
+          })
+        ),
+        shifts: z.array(z.object({ id: z.string(), name: z.string() })),
+      })
+      .optional(),
     todayOwnRecord: z.union([
       z.null(),
       z.object({
@@ -258,6 +295,36 @@ const contracts = {
         checkOutManualLocation: z.union([z.null(), z.string()]).optional(),
         checkOutLat: z.union([z.null(), z.string()]).optional(),
         checkOutLng: z.union([z.null(), z.string()]).optional(),
+        isEarlyCheckout: z
+          .union([z.literal(false), z.literal(true)])
+          .optional(),
+        earlyCheckoutMinutes: z.number().finite().optional(),
+        checkoutUndoCount: z.number().finite().optional(),
+        canUndoCheckOut: z
+          .union([z.literal(false), z.literal(true)])
+          .optional(),
+        checkoutEvents: z
+          .array(
+            z.object({
+              id: z.string(),
+              type: z.union([
+                z.literal("check_out"),
+                z.literal("undo_check_out"),
+              ]),
+              at: z.string(),
+              locationMode: z
+                .union([z.null(), z.literal("gps"), z.literal("manual")])
+                .optional(),
+              locationLabel: z.union([z.null(), z.string()]).optional(),
+              lat: z.union([z.null(), z.string()]).optional(),
+              lng: z.union([z.null(), z.string()]).optional(),
+              workedMinutes: z.number().finite().optional(),
+              isEarly: z.union([z.literal(false), z.literal(true)]).optional(),
+              earlyMinutes: z.number().finite().optional(),
+              reason: z.union([z.null(), z.string()]).optional(),
+            })
+          )
+          .optional(),
       }),
     ]),
     mapSummary: z.object({
@@ -292,6 +359,33 @@ const contracts = {
         checkOutLng: z.union([z.null(), z.string()]),
         checkOutLocationMode: z.union([z.null(), z.string()]),
         checkOutManualLocation: z.union([z.null(), z.string()]),
+        isEarlyCheckout: z
+          .union([z.literal(false), z.literal(true)])
+          .optional(),
+        earlyCheckoutMinutes: z.number().finite().optional(),
+        checkoutUndoCount: z.number().finite().optional(),
+        checkoutEvents: z
+          .array(
+            z.object({
+              id: z.string(),
+              type: z.union([
+                z.literal("check_out"),
+                z.literal("undo_check_out"),
+              ]),
+              at: z.string(),
+              locationMode: z
+                .union([z.null(), z.literal("gps"), z.literal("manual")])
+                .optional(),
+              locationLabel: z.union([z.null(), z.string()]).optional(),
+              lat: z.union([z.null(), z.string()]).optional(),
+              lng: z.union([z.null(), z.string()]).optional(),
+              workedMinutes: z.number().finite().optional(),
+              isEarly: z.union([z.literal(false), z.literal(true)]).optional(),
+              earlyMinutes: z.number().finite().optional(),
+              reason: z.union([z.null(), z.string()]).optional(),
+            })
+          )
+          .optional(),
         notes: z.union([z.null(), z.string()]),
         departmentId: z.string(),
       })
@@ -323,6 +417,33 @@ const contracts = {
         checkOutLng: z.union([z.null(), z.string()]),
         checkOutLocationMode: z.union([z.null(), z.string()]),
         checkOutManualLocation: z.union([z.null(), z.string()]),
+        isEarlyCheckout: z
+          .union([z.literal(false), z.literal(true)])
+          .optional(),
+        earlyCheckoutMinutes: z.number().finite().optional(),
+        checkoutUndoCount: z.number().finite().optional(),
+        checkoutEvents: z
+          .array(
+            z.object({
+              id: z.string(),
+              type: z.union([
+                z.literal("check_out"),
+                z.literal("undo_check_out"),
+              ]),
+              at: z.string(),
+              locationMode: z
+                .union([z.null(), z.literal("gps"), z.literal("manual")])
+                .optional(),
+              locationLabel: z.union([z.null(), z.string()]).optional(),
+              lat: z.union([z.null(), z.string()]).optional(),
+              lng: z.union([z.null(), z.string()]).optional(),
+              workedMinutes: z.number().finite().optional(),
+              isEarly: z.union([z.literal(false), z.literal(true)]).optional(),
+              earlyMinutes: z.number().finite().optional(),
+              reason: z.union([z.null(), z.string()]).optional(),
+            })
+          )
+          .optional(),
         notes: z.union([z.null(), z.string()]),
         departmentId: z.string(),
       })

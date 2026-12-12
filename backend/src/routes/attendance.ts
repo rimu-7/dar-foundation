@@ -1,9 +1,22 @@
 import { createId } from "../lib/id.js"
-import { isNull, and, desc, eq, ilike, or, type SQL, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  ilike,
+  isNull,
+  lte,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import { Hono } from "hono"
 import { z } from "zod"
 import {
+  type AttendanceCheckoutEvent,
   attendanceRecords,
   db,
   departments,
@@ -11,6 +24,7 @@ import {
   shifts,
   user,
 } from "../db/index.js"
+import { csvCell } from "../lib/analytics-export.js"
 import { logAudit } from "../lib/audit.js"
 import {
   assertStaff,
@@ -27,6 +41,8 @@ import { cachedQuery, invalidateCacheTags } from "../lib/cache.js"
 import { resolveAreaName } from "../lib/geocode.js"
 import { buildScopedProfileCondition } from "../lib/scoping.js"
 import {
+  addDaysToDateString,
+  computeEarlyCheckoutMinutes,
   computeLateStatus,
   computeWorkedMinutes,
   formatCheckInLocationLabel,
@@ -34,9 +50,14 @@ import {
 } from "../lib/timezone.js"
 import {
   type AppBindings,
+  hasAdminAccess,
+  requireAdminAccess,
   requireAuth,
   requireStaff,
 } from "../middleware/auth.js"
+
+export const MAX_DAILY_CHECKOUT_UNDOS = 2
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 const locationPayloadSchema = z
   .object({
@@ -65,25 +86,179 @@ const locationPayloadSchema = z
     }
   })
 
+const undoCheckOutSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Please provide a brief reason (at least 5 characters).")
+    .max(300, "Reason must be 300 characters or less."),
+})
+
+type AttendanceSort =
+  | "newest"
+  | "earliest"
+  | "most_late"
+  | "most_worked"
+  | "code_asc"
+
+function parseAttendanceFilters(
+  q: Record<string, string | undefined>,
+  todayEat: string,
+  viewerIsAdmin: boolean
+) {
+  const rawStart = q.startDate ?? q.date
+  const startDate =
+    rawStart && ISO_DATE_RE.test(rawStart) ? rawStart : todayEat
+  const rawEnd = q.endDate
+  let endDate =
+    viewerIsAdmin && rawEnd && ISO_DATE_RE.test(rawEnd) ? rawEnd : startDate
+  if (endDate < startDate) {
+    endDate = startDate
+  }
+  const maxEnd = addDaysToDateString(startDate, 90)
+  if (endDate > maxEnd) {
+    endDate = maxEnd
+  }
+
+  const search = (q.search ?? q.q ?? "").trim()
+  const status = (q.status ?? "all").trim()
+  const employeeId = (q.employeeId ?? "").trim()
+  const departmentId = viewerIsAdmin ? (q.departmentId ?? "all").trim() : "all"
+  const supervisorId = viewerIsAdmin ? (q.supervisorId ?? "all").trim() : "all"
+  const shiftId = viewerIsAdmin ? (q.shiftId ?? "all").trim() : "all"
+  const locationMode =
+    viewerIsAdmin && (q.locationMode === "gps" || q.locationMode === "manual")
+      ? q.locationMode
+      : "all"
+  const rawSort = (q.sort ?? "newest").trim()
+  const sort: AttendanceSort =
+    viewerIsAdmin &&
+    (rawSort === "newest" ||
+      rawSort === "earliest" ||
+      rawSort === "most_late" ||
+      rawSort === "most_worked" ||
+      rawSort === "code_asc")
+      ? rawSort
+      : "newest"
+
+  const page = Math.max(1, Number(q.page) || 1)
+  const rawPageSize = Number(q.pageSize) || 10
+  const pageSize = [10, 20, 50].includes(rawPageSize) ? rawPageSize : 10
+
+  return {
+    startDate,
+    endDate,
+    search,
+    status,
+    employeeId,
+    departmentId,
+    supervisorId,
+    shiftId,
+    locationMode,
+    sort,
+    page,
+    pageSize,
+  }
+}
+
+function buildAttendanceWhere(
+  filters: ReturnType<typeof parseAttendanceFilters>,
+  scopedCondition: SQL,
+  includeStatus = true
+): SQL {
+  const parts: SQL[] = [scopedCondition]
+  if (filters.startDate === filters.endDate) {
+    parts.push(eq(attendanceRecords.attendanceDate, filters.startDate))
+  } else {
+    parts.push(gte(attendanceRecords.attendanceDate, filters.startDate))
+    parts.push(lte(attendanceRecords.attendanceDate, filters.endDate))
+  }
+
+  if (filters.employeeId) {
+    parts.push(eq(attendanceRecords.employeeId, filters.employeeId))
+  }
+  if (filters.departmentId && filters.departmentId !== "all") {
+    parts.push(eq(employeeProfiles.departmentId, filters.departmentId))
+  }
+  if (filters.supervisorId && filters.supervisorId !== "all") {
+    parts.push(eq(employeeProfiles.supervisorId, filters.supervisorId))
+  }
+  if (filters.shiftId && filters.shiftId !== "all") {
+    parts.push(eq(attendanceRecords.shiftId, filters.shiftId))
+  }
+  if (filters.locationMode === "gps" || filters.locationMode === "manual") {
+    parts.push(eq(attendanceRecords.checkInLocationMode, filters.locationMode))
+  }
+  if (filters.search) {
+    const pattern = `%${filters.search}%`
+    parts.push(
+      or(
+        ilike(user.name, pattern),
+        ilike(user.email, pattern),
+        ilike(employeeProfiles.employeeCode, pattern),
+        ilike(attendanceRecords.checkInManualLocation, pattern),
+        ilike(employeeProfiles.jobTitle, pattern),
+        ilike(departments.name, pattern),
+        ilike(departments.code, pattern)
+      )!
+    )
+  }
+
+  if (includeStatus) {
+    if (filters.status === "present" || filters.status === "late") {
+      parts.push(eq(attendanceRecords.status, filters.status))
+    } else if (filters.status === "checked_out") {
+      parts.push(sql`${attendanceRecords.checkOutAt} IS NOT NULL`)
+    } else if (filters.status === "active") {
+      parts.push(sql`${attendanceRecords.checkOutAt} IS NULL`)
+    } else if (filters.status === "early_checkout") {
+      parts.push(eq(attendanceRecords.isEarlyCheckout, true))
+    } else if (filters.status === "has_undo") {
+      parts.push(sql`${attendanceRecords.checkoutUndoCount} > 0`)
+    }
+  }
+
+  return and(...parts)!
+}
+
+function resolveOrderBy(sort: AttendanceSort) {
+  switch (sort) {
+    case "earliest":
+      return [asc(attendanceRecords.checkInAt), asc(attendanceRecords.id)]
+    case "most_late":
+      return [
+        desc(attendanceRecords.lateMinutes),
+        desc(attendanceRecords.checkInAt),
+      ]
+    case "most_worked":
+      return [
+        desc(attendanceRecords.workedMinutes),
+        desc(attendanceRecords.checkInAt),
+      ]
+    case "code_asc":
+      return [
+        asc(employeeProfiles.employeeCode),
+        desc(attendanceRecords.attendanceDate),
+      ]
+    case "newest":
+    default:
+      return [desc(attendanceRecords.checkInAt), desc(attendanceRecords.id)]
+  }
+}
+
 export const attendanceRoutes = new Hono<AppBindings>()
 
 attendanceRoutes.get("/", requireAuth(), async (c) => {
   const session = c.get("sessionContext")!
   const q = c.req.query()
   const todayEat = getEatDateString()
-  const targetDate =
-    q.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date) ? q.date : todayEat
-  const search = (q.search ?? q.q ?? "").trim()
-  const statusFilter = (q.status ?? "all").trim()
-  const employeeIdFilter = (q.employeeId ?? "").trim()
-  const page = Math.max(1, Number(q.page) || 1)
-  const rawPageSize = Number(q.pageSize) || 10
-  const pageSize = [10, 20, 50].includes(rawPageSize) ? rawPageSize : 10
+  const viewerIsAdmin = hasAdminAccess(session)
+  const filters = parseAttendanceFilters(q, todayEat, viewerIsAdmin)
   const scopedCondition = buildScopedProfileCondition(session)
 
   const cached = await cachedQuery(
     {
-      key: `attendance:pg:v5:${session.user.role}:${session.user.id}:d=${targetDate}:s=${statusFilter}:emp=${employeeIdFilter || "all"}:q=${search.toLowerCase()}:p=${page}:sz=${pageSize}`,
+      key: `attendance:pg:v6:${session.user.role}:${viewerIsAdmin ? "adm" : "std"}:${session.user.id}:${JSON.stringify(filters)}`,
       tags: ["attendance", "employees", "shifts", "departments"],
       ttlSeconds: 120,
     },
@@ -105,216 +280,187 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               .limit(1)
           : []
 
-      const baseWhereParts: SQL[] = [
-        eq(attendanceRecords.attendanceDate, targetDate),
-        scopedCondition,
-      ]
-      if (employeeIdFilter) {
-        baseWhereParts.push(eq(attendanceRecords.employeeId, employeeIdFilter))
-      }
-      if (statusFilter === "present" || statusFilter === "late") {
-        baseWhereParts.push(eq(attendanceRecords.status, statusFilter))
-      } else if (statusFilter === "checked_out") {
-        baseWhereParts.push(sql`${attendanceRecords.checkOutAt} IS NOT NULL`)
-      } else if (statusFilter === "active") {
-        baseWhereParts.push(sql`${attendanceRecords.checkOutAt} IS NULL`)
-      }
-      if (search) {
-        const pattern = `%${search}%`
-        baseWhereParts.push(
-          or(
-            ilike(user.name, pattern),
-            ilike(user.email, pattern),
-            ilike(employeeProfiles.employeeCode, pattern),
-            ilike(attendanceRecords.checkInManualLocation, pattern),
-            ilike(employeeProfiles.jobTitle, pattern),
-            ilike(departments.name, pattern),
-            ilike(departments.code, pattern)
-          )!
-        )
-      }
-      const whereClause = and(...baseWhereParts)
+      const whereClause = buildAttendanceWhere(filters, scopedCondition, true)
+      const summaryWhere = buildAttendanceWhere(filters, scopedCondition, false)
+      const orderByClauses = resolveOrderBy(filters.sort)
 
-      const [countRows, summaryRows, pagedRows, allMapRows] = await Promise.all(
-        [
-          db
-            .select({ count: sql<number>`COUNT(*)` })
-            .from(attendanceRecords)
-            .innerJoin(
-              employeeProfiles,
-              eq(attendanceRecords.employeeId, employeeProfiles.id)
-            )
-            .innerJoin(user, eq(employeeProfiles.id, user.id))
-            .innerJoin(
-              departments,
-              eq(employeeProfiles.departmentId, departments.id)
-            )
-            .where(whereClause),
-          db
-            .select({
-              totalCount: sql<number>`COUNT(*)`,
-              presentCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.status} = 'present' THEN 1 ELSE 0 END), 0)`,
-              lateCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.status} = 'late' THEN 1 ELSE 0 END), 0)`,
-              checkedOutCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.checkOutAt} IS NOT NULL THEN 1 ELSE 0 END), 0)`,
-            })
-            .from(attendanceRecords)
-            .innerJoin(
-              employeeProfiles,
-              eq(attendanceRecords.employeeId, employeeProfiles.id)
-            )
-            .innerJoin(user, eq(employeeProfiles.id, user.id))
-            .where(
-              and(
-                eq(attendanceRecords.attendanceDate, targetDate),
-                scopedCondition
+      const recordSelect = {
+        id: attendanceRecords.id,
+        employeeId: employeeProfiles.id,
+        employeeCode: employeeProfiles.employeeCode,
+        employeeName: user.name,
+        employeeEmail: user.email,
+        employeeImage: user.image,
+        departmentId: departments.id,
+        departmentCode: departments.code,
+        departmentName: departments.name,
+        jobTitle: employeeProfiles.jobTitle,
+        supervisorName: supUser.name,
+        shiftName: shifts.name,
+        attendanceDate: attendanceRecords.attendanceDate,
+        checkInAt: attendanceRecords.checkInAt,
+        checkOutAt: attendanceRecords.checkOutAt,
+        status: attendanceRecords.status,
+        lateMinutes: attendanceRecords.lateMinutes,
+        workedMinutes: attendanceRecords.workedMinutes,
+        checkInLat: attendanceRecords.checkInLat,
+        checkInLng: attendanceRecords.checkInLng,
+        checkInAccuracy: attendanceRecords.checkInAccuracy,
+        checkInLocationMode: attendanceRecords.checkInLocationMode,
+        checkInManualLocation: attendanceRecords.checkInManualLocation,
+        checkOutLat: attendanceRecords.checkOutLat,
+        checkOutLng: attendanceRecords.checkOutLng,
+        checkOutLocationMode: attendanceRecords.checkOutLocationMode,
+        checkOutManualLocation: attendanceRecords.checkOutManualLocation,
+        isEarlyCheckout: attendanceRecords.isEarlyCheckout,
+        earlyCheckoutMinutes: attendanceRecords.earlyCheckoutMinutes,
+        checkoutUndoCount: attendanceRecords.checkoutUndoCount,
+        checkoutEvents: attendanceRecords.checkoutEvents,
+        notes: attendanceRecords.notes,
+      }
+
+      const [
+        countRows,
+        summaryRows,
+        pagedRows,
+        allMapRows,
+        deptOptions,
+        supOptions,
+        shiftOptions,
+      ] = await Promise.all([
+        db
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(attendanceRecords)
+          .innerJoin(
+            employeeProfiles,
+            eq(attendanceRecords.employeeId, employeeProfiles.id)
+          )
+          .innerJoin(user, eq(employeeProfiles.id, user.id))
+          .innerJoin(
+            departments,
+            eq(employeeProfiles.departmentId, departments.id)
+          )
+          .where(whereClause),
+        db
+          .select({
+            totalCount: sql<number>`COUNT(*)`,
+            presentCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.status} = 'present' THEN 1 ELSE 0 END), 0)`,
+            lateCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.status} = 'late' THEN 1 ELSE 0 END), 0)`,
+            activeCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.checkOutAt} IS NULL THEN 1 ELSE 0 END), 0)`,
+            checkedOutCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.checkOutAt} IS NOT NULL THEN 1 ELSE 0 END), 0)`,
+            earlyCheckoutCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.isEarlyCheckout} = true THEN 1 ELSE 0 END), 0)`,
+            undoCount: sql<number>`COALESCE(SUM(CASE WHEN ${attendanceRecords.checkoutUndoCount} > 0 THEN 1 ELSE 0 END), 0)`,
+          })
+          .from(attendanceRecords)
+          .innerJoin(
+            employeeProfiles,
+            eq(attendanceRecords.employeeId, employeeProfiles.id)
+          )
+          .innerJoin(user, eq(employeeProfiles.id, user.id))
+          .innerJoin(
+            departments,
+            eq(employeeProfiles.departmentId, departments.id)
+          )
+          .where(summaryWhere),
+        db
+          .select(recordSelect)
+          .from(attendanceRecords)
+          .innerJoin(
+            employeeProfiles,
+            eq(attendanceRecords.employeeId, employeeProfiles.id)
+          )
+          .innerJoin(user, eq(employeeProfiles.id, user.id))
+          .innerJoin(
+            departments,
+            eq(employeeProfiles.departmentId, departments.id)
+          )
+          .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
+          .leftJoin(
+            supProfile,
+            eq(employeeProfiles.supervisorId, supProfile.id)
+          )
+          .leftJoin(supUser, eq(supProfile.id, supUser.id))
+          .where(whereClause)
+          .orderBy(...orderByClauses)
+          .limit(filters.pageSize)
+          .offset((filters.page - 1) * filters.pageSize),
+        viewerIsAdmin
+          ? db
+              .select(recordSelect)
+              .from(attendanceRecords)
+              .innerJoin(
+                employeeProfiles,
+                eq(attendanceRecords.employeeId, employeeProfiles.id)
               )
-            ),
-          db
-            .select({
-              id: attendanceRecords.id,
-              employeeId: employeeProfiles.id,
-              employeeCode: employeeProfiles.employeeCode,
-              employeeName: user.name,
-              employeeEmail: user.email,
-              employeeImage: user.image,
-              departmentId: departments.id,
-              departmentCode: departments.code,
-              departmentName: departments.name,
-              jobTitle: employeeProfiles.jobTitle,
-              supervisorName: supUser.name,
-              shiftName: shifts.name,
-              attendanceDate: attendanceRecords.attendanceDate,
-              checkInAt: attendanceRecords.checkInAt,
-              checkOutAt: attendanceRecords.checkOutAt,
-              status: attendanceRecords.status,
-              lateMinutes: attendanceRecords.lateMinutes,
-              workedMinutes: attendanceRecords.workedMinutes,
-              checkInLat: attendanceRecords.checkInLat,
-              checkInLng: attendanceRecords.checkInLng,
-              checkInAccuracy: attendanceRecords.checkInAccuracy,
-              checkInLocationMode: attendanceRecords.checkInLocationMode,
-              checkInManualLocation: attendanceRecords.checkInManualLocation,
-              checkOutLat: attendanceRecords.checkOutLat,
-              checkOutLng: attendanceRecords.checkOutLng,
-              checkOutLocationMode: attendanceRecords.checkOutLocationMode,
-              checkOutManualLocation: attendanceRecords.checkOutManualLocation,
-              notes: attendanceRecords.notes,
-            })
-            .from(attendanceRecords)
-            .innerJoin(
-              employeeProfiles,
-              eq(attendanceRecords.employeeId, employeeProfiles.id)
-            )
-            .innerJoin(user, eq(employeeProfiles.id, user.id))
-            .innerJoin(
-              departments,
-              eq(employeeProfiles.departmentId, departments.id)
-            )
-            .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
-            .leftJoin(
-              supProfile,
-              eq(employeeProfiles.supervisorId, supProfile.id)
-            )
-            .leftJoin(supUser, eq(supProfile.id, supUser.id))
-            .where(whereClause)
-            .orderBy(desc(attendanceRecords.checkInAt))
-            .limit(pageSize)
-            .offset((page - 1) * pageSize),
-          db
-            .select({
-              id: attendanceRecords.id,
-              employeeId: employeeProfiles.id,
-              employeeCode: employeeProfiles.employeeCode,
-              employeeName: user.name,
-              employeeEmail: user.email,
-              employeeImage: user.image,
-              departmentId: departments.id,
-              departmentCode: departments.code,
-              departmentName: departments.name,
-              jobTitle: employeeProfiles.jobTitle,
-              supervisorName: supUser.name,
-              shiftName: shifts.name,
-              attendanceDate: attendanceRecords.attendanceDate,
-              status: attendanceRecords.status,
-              checkInAt: attendanceRecords.checkInAt,
-              checkOutAt: attendanceRecords.checkOutAt,
-              lateMinutes: attendanceRecords.lateMinutes,
-              workedMinutes: attendanceRecords.workedMinutes,
-              checkInLat: attendanceRecords.checkInLat,
-              checkInLng: attendanceRecords.checkInLng,
-              checkInAccuracy: attendanceRecords.checkInAccuracy,
-              checkInLocationMode: attendanceRecords.checkInLocationMode,
-              checkInManualLocation: attendanceRecords.checkInManualLocation,
-              checkOutLat: attendanceRecords.checkOutLat,
-              checkOutLng: attendanceRecords.checkOutLng,
-              checkOutLocationMode: attendanceRecords.checkOutLocationMode,
-              checkOutManualLocation: attendanceRecords.checkOutManualLocation,
-              notes: attendanceRecords.notes,
-            })
-            .from(attendanceRecords)
-            .innerJoin(
-              employeeProfiles,
-              eq(attendanceRecords.employeeId, employeeProfiles.id)
-            )
-            .innerJoin(user, eq(employeeProfiles.id, user.id))
-            .innerJoin(
-              departments,
-              eq(employeeProfiles.departmentId, departments.id)
-            )
-            .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
-            .leftJoin(
-              supProfile,
-              eq(employeeProfiles.supervisorId, supProfile.id)
-            )
-            .leftJoin(supUser, eq(supProfile.id, supUser.id))
-            .where(
-              and(
-                whereClause,
-                sql`${attendanceRecords.checkInLat} IS NOT NULL`,
-                sql`${attendanceRecords.checkInLng} IS NOT NULL`
+              .innerJoin(user, eq(employeeProfiles.id, user.id))
+              .innerJoin(
+                departments,
+                eq(employeeProfiles.departmentId, departments.id)
               )
-            )
-            .orderBy(desc(attendanceRecords.checkInAt), attendanceRecords.id)
-            .limit(101),
-        ]
-      )
+              .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
+              .leftJoin(
+                supProfile,
+                eq(employeeProfiles.supervisorId, supProfile.id)
+              )
+              .leftJoin(supUser, eq(supProfile.id, supUser.id))
+              .where(
+                and(
+                  whereClause,
+                  sql`${attendanceRecords.checkInLat} IS NOT NULL`,
+                  sql`${attendanceRecords.checkInLng} IS NOT NULL`
+                )
+              )
+              .orderBy(desc(attendanceRecords.checkInAt), attendanceRecords.id)
+              .limit(101)
+          : Promise.resolve([]),
+        viewerIsAdmin
+          ? db
+              .select({
+                id: departments.id,
+                name: departments.name,
+                code: departments.code,
+              })
+              .from(departments)
+              .where(eq(departments.isActive, true))
+              .orderBy(departments.name)
+          : Promise.resolve([]),
+        viewerIsAdmin
+          ? db
+              .select({
+                id: employeeProfiles.id,
+                name: user.name,
+                employeeCode: employeeProfiles.employeeCode,
+              })
+              .from(employeeProfiles)
+              .innerJoin(user, eq(employeeProfiles.id, user.id))
+              .where(
+                and(
+                  eq(employeeProfiles.isActive, true),
+                  eq(user.banned, false),
+                  or(eq(user.role, "supervisor"), eq(user.role, "super_admin"))
+                )
+              )
+              .orderBy(user.name)
+          : Promise.resolve([]),
+        viewerIsAdmin
+          ? db
+              .select({
+                id: shifts.id,
+                name: shifts.name,
+              })
+              .from(shifts)
+              .where(eq(shifts.isActive, true))
+              .orderBy(shifts.name)
+          : Promise.resolve([]),
+      ])
 
       const totalCount = Number(countRows[0]?.count ?? 0)
-      const totalPages = Math.max(1, Math.ceil(totalCount / pageSize))
-      const effectivePage = Math.min(page, totalPages)
+      const totalPages = Math.max(1, Math.ceil(totalCount / filters.pageSize))
+      const effectivePage = Math.min(filters.page, totalPages)
       const finalRows =
-        effectivePage !== page && totalCount > 0
+        effectivePage !== filters.page && totalCount > 0
           ? await db
-              .select({
-                id: attendanceRecords.id,
-                employeeId: employeeProfiles.id,
-                employeeCode: employeeProfiles.employeeCode,
-                employeeName: user.name,
-                employeeEmail: user.email,
-                employeeImage: user.image,
-                departmentId: departments.id,
-                departmentCode: departments.code,
-                departmentName: departments.name,
-                jobTitle: employeeProfiles.jobTitle,
-                supervisorName: supUser.name,
-                shiftName: shifts.name,
-                attendanceDate: attendanceRecords.attendanceDate,
-                checkInAt: attendanceRecords.checkInAt,
-                checkOutAt: attendanceRecords.checkOutAt,
-                status: attendanceRecords.status,
-                lateMinutes: attendanceRecords.lateMinutes,
-                workedMinutes: attendanceRecords.workedMinutes,
-                checkInLat: attendanceRecords.checkInLat,
-                checkInLng: attendanceRecords.checkInLng,
-                checkInAccuracy: attendanceRecords.checkInAccuracy,
-                checkInLocationMode: attendanceRecords.checkInLocationMode,
-                checkInManualLocation: attendanceRecords.checkInManualLocation,
-                checkOutLat: attendanceRecords.checkOutLat,
-                checkOutLng: attendanceRecords.checkOutLng,
-                checkOutLocationMode: attendanceRecords.checkOutLocationMode,
-                checkOutManualLocation: attendanceRecords.checkOutManualLocation,
-                notes: attendanceRecords.notes,
-              })
+              .select(recordSelect)
               .from(attendanceRecords)
               .innerJoin(
                 employeeProfiles,
@@ -332,16 +478,19 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               )
               .leftJoin(supUser, eq(supProfile.id, supUser.id))
               .where(whereClause)
-              .orderBy(desc(attendanceRecords.checkInAt))
-              .limit(pageSize)
-              .offset((effectivePage - 1) * pageSize)
+              .orderBy(...orderByClauses)
+              .limit(filters.pageSize)
+              .offset((effectivePage - 1) * filters.pageSize)
           : pagedRows
+
       const sRow = summaryRows[0]
       const myAtt = myTodayRow[0]
 
       return {
         todayEat,
-        selectedDate: targetDate,
+        selectedDate: filters.startDate,
+        startDate: filters.startDate,
+        endDate: filters.endDate,
         myTodayAttendance: myAtt
           ? {
               ...myAtt,
@@ -349,6 +498,15 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               checkOutAt: myAtt.checkOutAt
                 ? myAtt.checkOutAt.toISOString()
                 : null,
+              isEarlyCheckout: Boolean(myAtt.isEarlyCheckout),
+              earlyCheckoutMinutes: Number(myAtt.earlyCheckoutMinutes ?? 0),
+              checkoutUndoCount: Number(myAtt.checkoutUndoCount ?? 0),
+              canUndoCheckOut:
+                Boolean(myAtt.checkOutAt) &&
+                Number(myAtt.checkoutUndoCount ?? 0) < MAX_DAILY_CHECKOUT_UNDOS,
+              checkoutEvents: Array.isArray(myAtt.checkoutEvents)
+                ? myAtt.checkoutEvents
+                : [],
               locationLabel: formatCheckInLocationLabel({
                 lat: myAtt.checkInLat,
                 lng: myAtt.checkInLng,
@@ -361,7 +519,10 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
           totalCount: Number(sRow?.totalCount ?? 0),
           presentCount: Number(sRow?.presentCount ?? 0),
           lateCount: Number(sRow?.lateCount ?? 0),
+          activeCount: Number(sRow?.activeCount ?? 0),
           checkedOutCount: Number(sRow?.checkedOutCount ?? 0),
+          earlyCheckoutCount: Number(sRow?.earlyCheckoutCount ?? 0),
+          undoCount: Number(sRow?.undoCount ?? 0),
         },
         records: finalRows.map((r) => ({
           ...r,
@@ -369,6 +530,15 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
           shiftName: r.shiftName ?? "Unassigned",
           checkInAt: r.checkInAt ? r.checkInAt.toISOString() : null,
           checkOutAt: r.checkOutAt ? r.checkOutAt.toISOString() : null,
+          isEarlyCheckout: Boolean(r.isEarlyCheckout),
+          earlyCheckoutMinutes: Number(r.earlyCheckoutMinutes ?? 0),
+          checkoutUndoCount: Number(r.checkoutUndoCount ?? 0),
+          checkoutEvents:
+            viewerIsAdmin || r.employeeId === session.user.id
+              ? Array.isArray(r.checkoutEvents)
+                ? r.checkoutEvents
+                : []
+              : [],
           locationLabel: formatCheckInLocationLabel({
             lat: r.checkInLat,
             lng: r.checkInLng,
@@ -376,39 +546,175 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
             manualLocation: r.checkInManualLocation,
           }),
         })),
-        mapPins: allMapRows
-          .slice(0, 100)
-          .map((m) => ({
-            ...m,
-            supervisorName: m.supervisorName ?? "Executive / Direct",
-            shiftName: m.shiftName ?? "Unassigned",
-            lat: Number(m.checkInLat),
-            lng: Number(m.checkInLng),
-            checkInAt: m.checkInAt?.toISOString() ?? null,
-            checkOutAt: m.checkOutAt?.toISOString() ?? null,
-            locationLabel: m.checkInManualLocation ?? "GPS Check-In",
-          })),
+        mapPins: viewerIsAdmin
+          ? allMapRows.slice(0, 100).map((m) => ({
+              ...m,
+              supervisorName: m.supervisorName ?? "Executive / Direct",
+              shiftName: m.shiftName ?? "Unassigned",
+              lat: Number(m.checkInLat),
+              lng: Number(m.checkInLng),
+              checkInAt: m.checkInAt?.toISOString() ?? null,
+              checkOutAt: m.checkOutAt?.toISOString() ?? null,
+              isEarlyCheckout: Boolean(m.isEarlyCheckout),
+              earlyCheckoutMinutes: Number(m.earlyCheckoutMinutes ?? 0),
+              checkoutUndoCount: Number(m.checkoutUndoCount ?? 0),
+              checkoutEvents: Array.isArray(m.checkoutEvents)
+                ? m.checkoutEvents
+                : [],
+              locationLabel: m.checkInManualLocation ?? "GPS Check-In",
+            }))
+          : [],
         mapSummary: {
           limit: 100,
-          count: Math.min(100, allMapRows.length),
-          mayBeTruncated: allMapRows.length > 100,
+          count: viewerIsAdmin ? Math.min(100, allMapRows.length) : 0,
+          mayBeTruncated: viewerIsAdmin ? allMapRows.length > 100 : false,
+        },
+        filterOptions: {
+          departments: deptOptions,
+          supervisors: supOptions,
+          shifts: shiftOptions,
         },
         pagination: {
           page: effectivePage,
-          pageSize,
+          pageSize: filters.pageSize,
           totalCount,
           totalPages,
         },
         filters: {
-          date: targetDate,
-          status: statusFilter,
-          search,
+          date: filters.startDate,
+          startDate: filters.startDate,
+          endDate: filters.endDate,
+          status: filters.status,
+          search: filters.search,
+          departmentId: filters.departmentId,
+          supervisorId: filters.supervisorId,
+          shiftId: filters.shiftId,
+          locationMode: filters.locationMode,
+          sort: filters.sort,
         },
       }
     }
   )
 
   return c.json(cached.data)
+})
+
+attendanceRoutes.get("/export", requireAdminAccess(), async (c) => {
+  const session = c.get("sessionContext")!
+  const todayEat = getEatDateString()
+  const filters = parseAttendanceFilters(c.req.query(), todayEat, true)
+  const scopedCondition = buildScopedProfileCondition(session)
+  const whereClause = buildAttendanceWhere(filters, scopedCondition, true)
+  const orderByClauses = resolveOrderBy(filters.sort)
+
+  const supProfile = alias(employeeProfiles, "exp_sup_profile")
+  const supUser = alias(user, "exp_sup_user")
+
+  const rows = await db
+    .select({
+      attendanceDate: attendanceRecords.attendanceDate,
+      employeeCode: employeeProfiles.employeeCode,
+      employeeName: user.name,
+      employeeEmail: user.email,
+      departmentCode: departments.code,
+      departmentName: departments.name,
+      supervisorName: supUser.name,
+      shiftName: shifts.name,
+      status: attendanceRecords.status,
+      checkInAt: attendanceRecords.checkInAt,
+      checkOutAt: attendanceRecords.checkOutAt,
+      lateMinutes: attendanceRecords.lateMinutes,
+      workedMinutes: attendanceRecords.workedMinutes,
+      checkInLocationMode: attendanceRecords.checkInLocationMode,
+      checkInManualLocation: attendanceRecords.checkInManualLocation,
+      checkOutManualLocation: attendanceRecords.checkOutManualLocation,
+      isEarlyCheckout: attendanceRecords.isEarlyCheckout,
+      earlyCheckoutMinutes: attendanceRecords.earlyCheckoutMinutes,
+      checkoutUndoCount: attendanceRecords.checkoutUndoCount,
+      checkoutEvents: attendanceRecords.checkoutEvents,
+      notes: attendanceRecords.notes,
+    })
+    .from(attendanceRecords)
+    .innerJoin(
+      employeeProfiles,
+      eq(attendanceRecords.employeeId, employeeProfiles.id)
+    )
+    .innerJoin(user, eq(employeeProfiles.id, user.id))
+    .innerJoin(departments, eq(employeeProfiles.departmentId, departments.id))
+    .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
+    .leftJoin(supProfile, eq(employeeProfiles.supervisorId, supProfile.id))
+    .leftJoin(supUser, eq(supProfile.id, supUser.id))
+    .where(whereClause)
+    .orderBy(...orderByClauses)
+    .limit(5000)
+
+  const header = [
+    "Date (EAT)",
+    "Employee Code",
+    "Name",
+    "Email",
+    "Department",
+    "Supervisor",
+    "Shift",
+    "Status",
+    "Check-In (ISO)",
+    "Check-Out (ISO)",
+    "Late Minutes",
+    "Worked Minutes",
+    "Location Mode",
+    "Check-In Location",
+    "Check-Out Location",
+    "Early Check-Out",
+    "Early Minutes",
+    "Undo Count",
+    "Undo Reasons",
+    "Notes",
+  ]
+    .map(csvCell)
+    .join(",")
+
+  const lines = rows.map((r) => {
+    const events = Array.isArray(r.checkoutEvents) ? r.checkoutEvents : []
+    const undoReasons = events
+      .filter((e) => e.type === "undo_check_out" && e.reason)
+      .map((e) => e.reason)
+      .join(" | ")
+    return [
+      r.attendanceDate,
+      r.employeeCode,
+      r.employeeName,
+      r.employeeEmail,
+      `${r.departmentName} (${r.departmentCode})`,
+      r.supervisorName ?? "Executive / Direct",
+      r.shiftName ?? "Unassigned",
+      r.status,
+      r.checkInAt ? r.checkInAt.toISOString() : "",
+      r.checkOutAt ? r.checkOutAt.toISOString() : "",
+      r.lateMinutes,
+      r.workedMinutes,
+      r.checkInLocationMode ?? "",
+      r.checkInManualLocation ?? "",
+      r.checkOutManualLocation ?? "",
+      r.isEarlyCheckout ? "Yes" : "No",
+      r.earlyCheckoutMinutes,
+      r.checkoutUndoCount,
+      undoReasons,
+      r.notes ?? "",
+    ]
+      .map(csvCell)
+      .join(",")
+  })
+
+  const csv = [header, ...lines].join("\r\n")
+  const filename =
+    filters.startDate === filters.endDate
+      ? `attendance-${filters.startDate}.csv`
+      : `attendance-${filters.startDate}-to-${filters.endDate}.csv`
+
+  c.header("Content-Type", "text/csv; charset=utf-8")
+  c.header("Content-Disposition", `attachment; filename="${filename}"`)
+  c.header("Cache-Control", "private, no-store")
+  return c.body(csv)
 })
 
 attendanceRoutes.post("/check-in", requireStaff(), async (c) => {
@@ -501,6 +807,10 @@ attendanceRoutes.post("/check-in", requireStaff(), async (c) => {
         checkInAccuracy: parsed.data.accuracy ?? null,
         checkInLocationMode: parsed.data.mode,
         checkInManualLocation: areaLabel,
+        isEarlyCheckout: false,
+        earlyCheckoutMinutes: 0,
+        checkoutUndoCount: 0,
+        checkoutEvents: [],
         notes: parsed.data.notes || null,
       })
       await logAudit({
@@ -581,8 +891,11 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
     db
       .select({
         id: attendanceRecords.id,
+        shiftId: attendanceRecords.shiftId,
         checkInAt: attendanceRecords.checkInAt,
         checkOutAt: attendanceRecords.checkOutAt,
+        checkoutUndoCount: attendanceRecords.checkoutUndoCount,
+        checkoutEvents: attendanceRecords.checkoutEvents,
         notes: attendanceRecords.notes,
       })
       .from(attendanceRecords)
@@ -619,8 +932,50 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
     )
   }
 
+  const activeShiftId = record.shiftId ?? session.profile.shiftId
+  const shiftRows = activeShiftId
+    ? await db
+        .select({
+          startTime: shifts.startTime,
+          endTime: shifts.endTime,
+          isFlexible: shifts.isFlexible,
+          requiredDailyMinutes: shifts.requiredDailyMinutes,
+        })
+        .from(shifts)
+        .where(eq(shifts.id, activeShiftId))
+        .limit(1)
+    : []
+
   const areaLabel = parsed.data.manualLocation?.trim() || resolvedArea || null
   const workedMinutes = computeWorkedMinutes(record.checkInAt, now)
+  const earlyCheckoutMinutes = computeEarlyCheckoutMinutes(
+    now,
+    shiftRows[0] ?? null,
+    workedMinutes,
+    attendanceDate
+  )
+  const isEarlyCheckout = earlyCheckoutMinutes > 0
+  const latStr = parsed.data.lat != null ? parsed.data.lat.toFixed(7) : null
+  const lngStr = parsed.data.lng != null ? parsed.data.lng.toFixed(7) : null
+
+  const prevEvents = Array.isArray(record.checkoutEvents)
+    ? record.checkoutEvents
+    : []
+  const newEvent: AttendanceCheckoutEvent = {
+    id: createId(),
+    type: "check_out",
+    at: now.toISOString(),
+    locationMode: parsed.data.mode,
+    locationLabel: areaLabel,
+    lat: latStr,
+    lng: lngStr,
+    workedMinutes,
+    isEarly: isEarlyCheckout,
+    earlyMinutes: earlyCheckoutMinutes,
+    reason: parsed.data.notes || null,
+  }
+  const nextEvents = [...prevEvents, newEvent]
+
   const mergedNotes = parsed.data.notes
     ? record.notes
       ? `${record.notes} | Out: ${parsed.data.notes}`
@@ -636,12 +991,13 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
       .set({
         checkOutAt: now,
         workedMinutes,
-        checkOutLat:
-          parsed.data.lat != null ? parsed.data.lat.toFixed(7) : null,
-        checkOutLng:
-          parsed.data.lng != null ? parsed.data.lng.toFixed(7) : null,
+        checkOutLat: latStr,
+        checkOutLng: lngStr,
         checkOutLocationMode: parsed.data.mode,
         checkOutManualLocation: areaLabel,
+        isEarlyCheckout,
+        earlyCheckoutMinutes,
+        checkoutEvents: nextEvents,
         notes: mergedNotes,
       })
       .where(
@@ -650,7 +1006,10 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
           isNull(attendanceRecords.checkOutAt)
         )
       )
-      .returning({ id: attendanceRecords.id })
+      .returning({
+        id: attendanceRecords.id,
+        checkoutUndoCount: attendanceRecords.checkoutUndoCount,
+      })
     if (rows.length)
       await stopEmployeeLocations(
         tx,
@@ -665,7 +1024,9 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
       await logAudit({
         actorUserId: session.user.id,
         actorRole: session.user.role,
-        action: "attendance.checkOut",
+        action: isEarlyCheckout
+          ? "attendance.earlyCheckOut"
+          : "attendance.checkOut",
         entityType: "attendance_record",
         entityId: record.id,
         metadata: {
@@ -673,6 +1034,8 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
           workedMinutes,
           mode: parsed.data.mode,
           areaLabel,
+          isEarlyCheckout,
+          earlyCheckoutMinutes,
         },
         ipAddress: session.ipAddress,
       })
@@ -687,9 +1050,156 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
     (err) => console.error("[attendance] checkout auto-grade sync failed:", err)
   )
 
-  await invalidateCacheTags("attendance", "grades", "rankings")
+  await invalidateCacheTags("attendance", "grades", "rankings", "audit")
+  const undoCount = Number(updated[0]?.checkoutUndoCount ?? 0)
   return c.json({
     success: true,
-    data: { workedMinutes, areaName: areaLabel },
+    data: {
+      workedMinutes,
+      areaName: areaLabel,
+      isEarlyCheckout,
+      earlyCheckoutMinutes,
+      checkoutUndoCount: undoCount,
+      canUndoCheckOut: undoCount < MAX_DAILY_CHECKOUT_UNDOS,
+    },
+  })
+})
+
+attendanceRoutes.post("/undo-check-out", requireStaff(), async (c) => {
+  const session = c.get("sessionContext")!
+  if (!session.profile) {
+    return c.json(
+      { success: false, error: "No employee profile linked to your account." },
+      400
+    )
+  }
+
+  const body = await c.req.json().catch(() => null)
+  const parsed = undoCheckOutSchema.safeParse(body)
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        error:
+          parsed.error.issues[0]?.message ??
+          "Please provide a brief reason to undo your check-out.",
+      },
+      400
+    )
+  }
+
+  const now = new Date()
+  const attendanceDate = getEatDateString(now)
+
+  const outcome = await db.transaction(async (tx) => {
+    await lockLocationEmployee(tx, session.user.id)
+    await assertStaff(tx, session.user.id)
+    await lockGradeDates(tx, [session.user.id], attendanceDate)
+
+    const [record] = await tx
+      .select()
+      .from(attendanceRecords)
+      .where(
+        and(
+          eq(attendanceRecords.employeeId, session.profile!.id),
+          eq(attendanceRecords.attendanceDate, attendanceDate)
+        )
+      )
+      .limit(1)
+      .for("update")
+
+    if (!record || !record.checkInAt || !record.checkOutAt) {
+      return {
+        ok: false as const,
+        status: 400 as const,
+        error: "No completed check-out found for today to undo.",
+      }
+    }
+
+    if (record.checkoutUndoCount >= MAX_DAILY_CHECKOUT_UNDOS) {
+      return {
+        ok: false as const,
+        status: 400 as const,
+        error: `You have reached the maximum of ${MAX_DAILY_CHECKOUT_UNDOS} check-out undos for today.`,
+      }
+    }
+
+    const prevEvents = Array.isArray(record.checkoutEvents)
+      ? record.checkoutEvents
+      : []
+    const undoEvent: AttendanceCheckoutEvent = {
+      id: createId(),
+      type: "undo_check_out",
+      at: now.toISOString(),
+      locationMode:
+        record.checkOutLocationMode === "gps" ||
+        record.checkOutLocationMode === "manual"
+          ? record.checkOutLocationMode
+          : null,
+      locationLabel: record.checkOutManualLocation ?? null,
+      workedMinutes: record.workedMinutes,
+      isEarly: record.isEarlyCheckout,
+      earlyMinutes: record.earlyCheckoutMinutes,
+      reason: parsed.data.reason,
+    }
+    const nextUndoCount = record.checkoutUndoCount + 1
+
+    await tx
+      .update(attendanceRecords)
+      .set({
+        checkOutAt: null,
+        checkOutLat: null,
+        checkOutLng: null,
+        checkOutLocationMode: null,
+        checkOutManualLocation: null,
+        workedMinutes: 0,
+        isEarlyCheckout: false,
+        earlyCheckoutMinutes: 0,
+        checkoutUndoCount: nextUndoCount,
+        checkoutEvents: [...prevEvents, undoEvent],
+      })
+      .where(eq(attendanceRecords.id, record.id))
+
+    await logAudit({
+      actorUserId: session.user.id,
+      actorRole: session.user.role,
+      action: "attendance.undoCheckOut",
+      entityType: "attendance_record",
+      entityId: record.id,
+      metadata: {
+        attendanceDate,
+        reason: parsed.data.reason,
+        undoCount: nextUndoCount,
+        previousCheckOutAt: record.checkOutAt.toISOString(),
+        previousEarlyMinutes: record.earlyCheckoutMinutes,
+        previousWorkedMinutes: record.workedMinutes,
+      },
+      ipAddress: session.ipAddress,
+    })
+
+    await enqueueEmployeeGrade(session.user.id, attendanceDate)
+
+    return {
+      ok: true as const,
+      undoCount: nextUndoCount,
+      remainingUndos: Math.max(0, MAX_DAILY_CHECKOUT_UNDOS - nextUndoCount),
+    }
+  })
+
+  if (!outcome.ok) {
+    return c.json({ success: false, error: outcome.error }, outcome.status)
+  }
+
+  await syncAutoGradeForEmployeeDate(session.profile.id, attendanceDate).catch(
+    (err) => console.error("[attendance] undo auto-grade sync failed:", err)
+  )
+
+  await invalidateCacheTags("attendance", "grades", "rankings", "audit")
+  return c.json({
+    success: true,
+    data: {
+      undoCount: outcome.undoCount,
+      remainingUndos: outcome.remainingUndos,
+    },
   })
 })

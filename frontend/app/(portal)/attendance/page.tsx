@@ -7,6 +7,7 @@ import {
   loadPortalPage,
   shiftLabel,
 } from "@/lib/api/server-loaders"
+import { hasAdminAccess } from "@/lib/permissions"
 
 export default async function Page({ searchParams }: PageProps) {
   const result = await loadPortalPage(
@@ -21,6 +22,7 @@ export default async function Page({ searchParams }: PageProps) {
   return (
     <AttendanceView
       role={session.user.role}
+      hasAdminAccess={hasAdminAccess(session.user, session.profile)}
       shiftLabel={shiftLabel(session)}
       rowHeaders={attendanceReadouts(data, session.user.role)}
       data={data}

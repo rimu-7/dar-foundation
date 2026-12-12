@@ -101,6 +101,38 @@ export function computeWorkedMinutes(
   return Math.round(diffMs / 60000)
 }
 
+export const DEFAULT_REQUIRED_DAILY_MINUTES = 480
+
+export function computeEarlyCheckoutMinutes(
+  checkOutAt: Date,
+  shift: {
+    startTime: string
+    endTime: string
+    isFlexible: boolean
+    requiredDailyMinutes: number
+  } | null,
+  workedMinutes: number,
+  attendanceDate: string
+): number {
+  if (!shift) {
+    return Math.max(0, DEFAULT_REQUIRED_DAILY_MINUTES - workedMinutes)
+  }
+  if (shift.isFlexible) {
+    return Math.max(0, shift.requiredDailyMinutes - workedMinutes)
+  }
+  const startMinutes = parseMinutesFromHHmm(shift.startTime)
+  const endMinutes = parseMinutesFromHHmm(shift.endTime)
+  const endDateStr =
+    endMinutes <= startMinutes
+      ? addDaysToDateString(attendanceDate, 1)
+      : attendanceDate
+  const shiftEndAt = new Date(`${endDateStr}T${shift.endTime}:00+03:00`)
+  if (Number.isNaN(shiftEndAt.getTime())) return 0
+  const diffMs = shiftEndAt.getTime() - checkOutAt.getTime()
+  if (diffMs <= 0) return 0
+  return Math.ceil(diffMs / 60000)
+}
+
 export function formatDurationMinutes(minutes: number): string {
   if (!minutes || minutes <= 0) return "0m"
   const h = Math.floor(minutes / 60)

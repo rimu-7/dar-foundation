@@ -102,6 +102,25 @@ export function attendanceReadouts(data: AttendanceData, role: AppRole) {
           </Badge>
         )}
         <Status value={row.status} />
+        {row.isEarlyCheckout && (
+          <Badge
+            variant="outline"
+            className="border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300"
+          >
+            Early Check-Out
+            {row.earlyCheckoutMinutes
+              ? ` (-${formatDurationMinutes(row.earlyCheckoutMinutes)})`
+              : ""}
+          </Badge>
+        )}
+        {!!row.checkoutUndoCount && (
+          <Badge
+            variant="outline"
+            className="border-orange-500/50 bg-orange-500/10 text-orange-800 dark:text-orange-300"
+          >
+            Undone ({row.checkoutUndoCount}×)
+          </Badge>
+        )}
         {!!row.lateMinutes && (
           <Badge variant="outline">+{row.lateMinutes}m late</Badge>
         )}
