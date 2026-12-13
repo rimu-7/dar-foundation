@@ -1,4 +1,4 @@
-import { calendarDate } from "../lib/validation.js"
+import { calendarDate, safeHttpsUrl } from "../lib/validation.js"
 import { HTTPException } from "hono/http-exception"
 import { assertStaff } from "../lib/locations.js"
 import { dailyDirectory } from "../lib/daily-directory.js"
@@ -59,7 +59,7 @@ const eveningReportSchema = z.object({
     .min(2, "Please enter pending activities (or 'None')")
     .max(2000),
   challengesAndComments: z.string().trim().max(2000).optional().default(""),
-  attachmentUrls: z.array(z.string().url()).max(3).optional().default([]),
+  attachmentUrls: z.array(safeHttpsUrl).max(3).optional().default([]),
 })
 
 export const reportRoutes = new Hono<AppBindings>()
@@ -232,6 +232,14 @@ reportRoutes.get("/daily", requireAuth(), async (c) => {
           eveningSubmittedAt: rep?.eveningSubmittedAt
             ? rep.eveningSubmittedAt.toISOString()
             : null,
+          updatedAt: rep?.updatedAt ? rep.updatedAt.toISOString() : null,
+          isEdited: Boolean(
+            rep &&
+              (rep.eveningSubmittedAt || rep.morningSubmittedAt) &&
+              rep.updatedAt.getTime() -
+                (rep.eveningSubmittedAt ?? rep.morningSubmittedAt)!.getTime() >
+                5000
+          ),
           attachmentUrls: Array.isArray(rep?.attachmentUrls)
             ? rep.attachmentUrls
             : [],
@@ -356,6 +364,7 @@ reportRoutes.post("/daily/morning", requireStaff(), async (c) => {
       .select({
         id: dailyReports.id,
         status: dailyReports.status,
+        morningSubmittedAt: dailyReports.morningSubmittedAt,
         eveningSubmittedAt: dailyReports.eveningSubmittedAt,
       })
       .from(dailyReports)
@@ -459,20 +468,26 @@ reportRoutes.post("/daily/morning", requireStaff(), async (c) => {
           attendanceId: attendance.id,
           plannedActivities: parsed.data.plannedActivities,
           morningWorkLocation: finalLocation,
-          morningSubmittedAt: now,
+          morningSubmittedAt: sql`COALESCE(${dailyReports.morningSubmittedAt}, ${now})`,
+          updatedAt: now,
           status: sql`CASE WHEN ${dailyReports.eveningSubmittedAt} IS NOT NULL THEN 'completed' ELSE 'morning_submitted' END`,
         },
         setWhere: ne(dailyReports.status, "graded"),
       })
       .returning({ id: dailyReports.id })
     if (!rows.length) return rows
+    const isMorningEdit = Boolean(existing?.morningSubmittedAt)
     await logAudit({
       actorUserId: session.user.id,
       actorRole: session.user.role,
-      action: "report.submitMorning",
+      action: isMorningEdit ? "report.editMorning" : "report.submitMorning",
       entityType: "daily_report",
       entityId: rows[0]!.id,
-      metadata: { reportDate, morningWorkLocation: finalLocation },
+      metadata: {
+        reportDate,
+        morningWorkLocation: finalLocation,
+        isEdit: isMorningEdit,
+      },
       ipAddress: session.ipAddress,
     })
     await enqueueEmployeeGrade(session.profile!.id, reportDate)
@@ -535,6 +550,7 @@ reportRoutes.post("/daily/evening", requireStaff(), async (c) => {
       .select({
         id: dailyReports.id,
         status: dailyReports.status,
+        eveningSubmittedAt: dailyReports.eveningSubmittedAt,
       })
       .from(dailyReports)
       .where(
@@ -625,24 +641,26 @@ reportRoutes.post("/daily/evening", requireStaff(), async (c) => {
           pendingActivities: parsed.data.pendingActivities,
           challengesAndComments: parsed.data.challengesAndComments || null,
           attachmentUrls: parsed.data.attachmentUrls,
-          eveningSubmittedAt: now,
+          eveningSubmittedAt: sql`COALESCE(${dailyReports.eveningSubmittedAt}, ${now})`,
+          updatedAt: now,
           status: "completed",
         },
         setWhere: ne(dailyReports.status, "graded"),
       })
       .returning({ id: dailyReports.id })
     if (!rows.length) return rows
+    const isEveningEdit = Boolean(existing?.eveningSubmittedAt)
     await logAudit({
       actorUserId: session.user.id,
       actorRole: session.user.role,
-      action: "report.submitEvening",
+      action: isEveningEdit ? "report.editEvening" : "report.submitEvening",
       entityType: "daily_report",
       entityId: rows[0]!.id,
-      metadata: { reportDate },
+      metadata: { reportDate, isEdit: isEveningEdit },
       ipAddress: session.ipAddress,
     })
     await enqueueEmployeeGrade(session.profile!.id, reportDate)
-    if (session.profile!.supervisorId)
+    if (!isEveningEdit && session.profile!.supervisorId)
       await tx.insert(notifications).values({
         id: createId(),
         recipientUserId: session.profile!.supervisorId,

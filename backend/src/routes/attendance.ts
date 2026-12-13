@@ -45,16 +45,21 @@ import {
   computeEarlyCheckoutMinutes,
   computeLateStatus,
   computeWorkedMinutes,
+  EARLY_CHECKOUT_GRACE_MINUTES,
+  evaluateCheckoutGraceWindow,
   formatCheckInLocationLabel,
   getEatDateString,
+  LATE_CHECKOUT_GRACE_MINUTES,
 } from "../lib/timezone.js"
 import {
   type AppBindings,
   hasAdminAccess,
+  isOwnerSuperAdmin,
   requireAdminAccess,
   requireAuth,
   requireStaff,
 } from "../middleware/auth.js"
+import { rateLimit } from "../middleware/rate-limit.js"
 
 export const MAX_DAILY_CHECKOUT_UNDOS = 2
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -91,6 +96,34 @@ const undoCheckOutSchema = z.object({
     .string()
     .trim()
     .min(5, "Please provide a brief reason (at least 5 characters).")
+    .max(300, "Reason must be 300 characters or less."),
+})
+
+const editTodayNoteSchema = z.object({
+  notes: z.string().trim().max(500, "Note must be 500 characters or less."),
+})
+
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
+const adminAdjustAttendanceSchema = z.object({
+  checkInTime: z
+    .string()
+    .trim()
+    .regex(HHMM_RE, "Check-in time must be HH:mm (24-hour EAT).")
+    .optional(),
+  checkOutTime: z
+    .string()
+    .trim()
+    .regex(HHMM_RE, "Check-out time must be HH:mm (24-hour EAT).")
+    .nullable()
+    .optional(),
+  checkInManualLocation: z.string().trim().max(255).nullable().optional(),
+  checkOutManualLocation: z.string().trim().max(255).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Please provide a brief admin reason (at least 5 characters).")
     .max(300, "Reason must be 300 characters or less."),
 })
 
@@ -319,6 +352,30 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
         notes: attendanceRecords.notes,
       }
 
+      const fetchAttendancePage = (offset: number) =>
+        db
+          .select(recordSelect)
+          .from(attendanceRecords)
+          .innerJoin(
+            employeeProfiles,
+            eq(attendanceRecords.employeeId, employeeProfiles.id)
+          )
+          .innerJoin(user, eq(employeeProfiles.id, user.id))
+          .innerJoin(
+            departments,
+            eq(employeeProfiles.departmentId, departments.id)
+          )
+          .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
+          .leftJoin(
+            supProfile,
+            eq(employeeProfiles.supervisorId, supProfile.id)
+          )
+          .leftJoin(supUser, eq(supProfile.id, supUser.id))
+          .where(whereClause)
+          .orderBy(...orderByClauses)
+          .limit(filters.pageSize)
+          .offset(offset)
+
       const [
         countRows,
         summaryRows,
@@ -362,28 +419,7 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
             eq(employeeProfiles.departmentId, departments.id)
           )
           .where(summaryWhere),
-        db
-          .select(recordSelect)
-          .from(attendanceRecords)
-          .innerJoin(
-            employeeProfiles,
-            eq(attendanceRecords.employeeId, employeeProfiles.id)
-          )
-          .innerJoin(user, eq(employeeProfiles.id, user.id))
-          .innerJoin(
-            departments,
-            eq(employeeProfiles.departmentId, departments.id)
-          )
-          .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
-          .leftJoin(
-            supProfile,
-            eq(employeeProfiles.supervisorId, supProfile.id)
-          )
-          .leftJoin(supUser, eq(supProfile.id, supUser.id))
-          .where(whereClause)
-          .orderBy(...orderByClauses)
-          .limit(filters.pageSize)
-          .offset((filters.page - 1) * filters.pageSize),
+        fetchAttendancePage((filters.page - 1) * filters.pageSize),
         viewerIsAdmin
           ? db
               .select(recordSelect)
@@ -459,28 +495,7 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
       const effectivePage = Math.min(filters.page, totalPages)
       const finalRows =
         effectivePage !== filters.page && totalCount > 0
-          ? await db
-              .select(recordSelect)
-              .from(attendanceRecords)
-              .innerJoin(
-                employeeProfiles,
-                eq(attendanceRecords.employeeId, employeeProfiles.id)
-              )
-              .innerJoin(user, eq(employeeProfiles.id, user.id))
-              .innerJoin(
-                departments,
-                eq(employeeProfiles.departmentId, departments.id)
-              )
-              .leftJoin(shifts, eq(attendanceRecords.shiftId, shifts.id))
-              .leftJoin(
-                supProfile,
-                eq(employeeProfiles.supervisorId, supProfile.id)
-              )
-              .leftJoin(supUser, eq(supProfile.id, supUser.id))
-              .where(whereClause)
-              .orderBy(...orderByClauses)
-              .limit(filters.pageSize)
-              .offset((effectivePage - 1) * filters.pageSize)
+          ? await fetchAttendancePage((effectivePage - 1) * filters.pageSize)
           : pagedRows
 
       const sRow = summaryRows[0]
@@ -504,6 +519,7 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               canUndoCheckOut:
                 Boolean(myAtt.checkOutAt) &&
                 Number(myAtt.checkoutUndoCount ?? 0) < MAX_DAILY_CHECKOUT_UNDOS,
+              notes: myAtt.notes ?? null,
               checkoutEvents: Array.isArray(myAtt.checkoutEvents)
                 ? myAtt.checkoutEvents
                 : [],
@@ -533,6 +549,11 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
           isEarlyCheckout: Boolean(r.isEarlyCheckout),
           earlyCheckoutMinutes: Number(r.earlyCheckoutMinutes ?? 0),
           checkoutUndoCount: Number(r.checkoutUndoCount ?? 0),
+          isAdminAdjusted:
+            Array.isArray(r.checkoutEvents) &&
+            r.checkoutEvents.some(
+              (ev) => ev.type === "admin_reopen" || ev.type === "admin_adjust"
+            ),
           checkoutEvents:
             viewerIsAdmin || r.employeeId === session.user.id
               ? Array.isArray(r.checkoutEvents)
@@ -599,7 +620,16 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
   return c.json(cached.data)
 })
 
-attendanceRoutes.get("/export", requireAdminAccess(), async (c) => {
+attendanceRoutes.get(
+  "/export",
+  requireAdminAccess(),
+  rateLimit({
+    keyPrefix: "attendance-export",
+    identity: "user",
+    windowSeconds: 300,
+    maxRequests: 15,
+  }),
+  async (c) => {
   const session = c.get("sessionContext")!
   const todayEat = getEatDateString()
   const filters = parseAttendanceFilters(c.req.query(), todayEat, true)
@@ -948,13 +978,36 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
 
   const areaLabel = parsed.data.manualLocation?.trim() || resolvedArea || null
   const workedMinutes = computeWorkedMinutes(record.checkInAt, now)
-  const earlyCheckoutMinutes = computeEarlyCheckoutMinutes(
+  const checkoutEval = evaluateCheckoutGraceWindow(
     now,
     shiftRows[0] ?? null,
     workedMinutes,
     attendanceDate
   )
-  const isEarlyCheckout = earlyCheckoutMinutes > 0
+  const earlyCheckoutMinutes = checkoutEval.earlyCheckoutMinutes
+  const lateCheckoutMinutes = checkoutEval.lateCheckoutMinutes
+  const isEarlyCheckout = checkoutEval.timingStatus === "early"
+  const isLateCheckout = checkoutEval.timingStatus === "late"
+  const trimmedNote = (parsed.data.notes ?? "").trim()
+
+  if (checkoutEval.noteRequired && trimmedNote.length < 5) {
+    return c.json(
+      {
+        success: false,
+        code: isEarlyCheckout
+          ? "EARLY_CHECKOUT_NOTE_REQUIRED"
+          : "LATE_CHECKOUT_NOTE_REQUIRED",
+        timingStatus: checkoutEval.timingStatus,
+        earlyCheckoutMinutes,
+        lateCheckoutMinutes,
+        error: isEarlyCheckout
+          ? `Early check-out (more than ${EARLY_CHECKOUT_GRACE_MINUTES} minutes before shift end) requires a brief note (at least 5 characters).`
+          : `Late check-out (more than ${LATE_CHECKOUT_GRACE_MINUTES} minutes after shift end) requires a brief note (at least 5 characters).`,
+      },
+      400
+    )
+  }
+
   const latStr = parsed.data.lat != null ? parsed.data.lat.toFixed(7) : null
   const lngStr = parsed.data.lng != null ? parsed.data.lng.toFixed(7) : null
 
@@ -972,14 +1025,14 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
     workedMinutes,
     isEarly: isEarlyCheckout,
     earlyMinutes: earlyCheckoutMinutes,
-    reason: parsed.data.notes || null,
+    reason: trimmedNote || null,
   }
   const nextEvents = [...prevEvents, newEvent]
 
-  const mergedNotes = parsed.data.notes
+  const mergedNotes = trimmedNote
     ? record.notes
-      ? `${record.notes} | Out: ${parsed.data.notes}`
-      : parsed.data.notes
+      ? `${record.notes} | Out: ${trimmedNote}`
+      : trimmedNote
     : undefined
 
   const updated = await db.transaction(async (tx) => {
@@ -1026,7 +1079,9 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
         actorRole: session.user.role,
         action: isEarlyCheckout
           ? "attendance.earlyCheckOut"
-          : "attendance.checkOut",
+          : isLateCheckout
+            ? "attendance.lateCheckOut"
+            : "attendance.checkOut",
         entityType: "attendance_record",
         entityId: record.id,
         metadata: {
@@ -1036,6 +1091,9 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
           areaLabel,
           isEarlyCheckout,
           earlyCheckoutMinutes,
+          isLateCheckout,
+          lateCheckoutMinutes,
+          reason: trimmedNote || null,
         },
         ipAddress: session.ipAddress,
       })
@@ -1059,13 +1117,24 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
       areaName: areaLabel,
       isEarlyCheckout,
       earlyCheckoutMinutes,
+      isLateCheckout,
+      lateCheckoutMinutes,
       checkoutUndoCount: undoCount,
       canUndoCheckOut: undoCount < MAX_DAILY_CHECKOUT_UNDOS,
     },
   })
 })
 
-attendanceRoutes.post("/undo-check-out", requireStaff(), async (c) => {
+attendanceRoutes.post(
+  "/undo-check-out",
+  requireStaff(),
+  rateLimit({
+    keyPrefix: "attendance-undo",
+    identity: "user",
+    windowSeconds: 300,
+    maxRequests: 30,
+  }),
+  async (c) => {
   const session = c.get("sessionContext")!
   if (!session.profile) {
     return c.json(
@@ -1203,3 +1272,416 @@ attendanceRoutes.post("/undo-check-out", requireStaff(), async (c) => {
     },
   })
 })
+
+attendanceRoutes.patch(
+  "/today/note",
+  requireStaff(),
+  rateLimit({
+    keyPrefix: "attendance-note",
+    identity: "user",
+    windowSeconds: 300,
+    maxRequests: 30,
+  }),
+  async (c) => {
+  const session = c.get("sessionContext")!
+  if (!session.profile) {
+    return c.json(
+      { success: false, error: "No employee profile linked to your account." },
+      400
+    )
+  }
+
+  const body = await c.req.json().catch(() => null)
+  const parsed = editTodayNoteSchema.safeParse(body)
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        error: parsed.error.issues[0]?.message ?? "Invalid attendance note.",
+      },
+      400
+    )
+  }
+
+  const attendanceDate = getEatDateString()
+  const nextNote = parsed.data.notes || null
+
+  const [updated] = await db
+    .update(attendanceRecords)
+    .set({ notes: nextNote })
+    .where(
+      and(
+        eq(attendanceRecords.employeeId, session.profile.id),
+        eq(attendanceRecords.attendanceDate, attendanceDate)
+      )
+    )
+    .returning({ id: attendanceRecords.id })
+
+  if (!updated) {
+    return c.json(
+      { success: false, error: "No attendance check-in found for today." },
+      404
+    )
+  }
+
+  await logAudit({
+    actorUserId: session.user.id,
+    actorRole: session.user.role,
+    action: "attendance.editNote",
+    entityType: "attendance_record",
+    entityId: updated.id,
+    metadata: { attendanceDate, notes: nextNote },
+    ipAddress: session.ipAddress,
+  })
+
+  await invalidateCacheTags("attendance", "audit")
+  return c.json({ success: true, data: { notes: nextNote } })
+})
+
+attendanceRoutes.post(
+  "/:id/admin-reopen",
+  requireAdminAccess(),
+  async (c) => {
+    const session = c.get("sessionContext")!
+    const recordId = c.req.param("id")
+    const body = await c.req.json().catch(() => null)
+    const parsed = undoCheckOutSchema.safeParse(body)
+    if (!parsed.success) {
+      return c.json(
+        {
+          success: false,
+          error:
+            parsed.error.issues[0]?.message ??
+            "Please provide a brief reason (at least 5 characters).",
+        },
+        400
+      )
+    }
+
+    const now = new Date()
+    const outcome = await db.transaction(async (tx) => {
+      const [record] = await tx
+        .select()
+        .from(attendanceRecords)
+        .where(eq(attendanceRecords.id, recordId))
+        .limit(1)
+        .for("update")
+
+      if (!record) {
+        return {
+          ok: false as const,
+          status: 404 as const,
+          error: "Attendance record not found.",
+        }
+      }
+
+      if (
+        !isOwnerSuperAdmin(session) &&
+        record.employeeId === session.user.id
+      ) {
+        return {
+          ok: false as const,
+          status: 403 as const,
+          error: "Delegated admins cannot modify their own attendance record.",
+        }
+      }
+
+      if (!record.checkOutAt) {
+        return {
+          ok: false as const,
+          status: 400 as const,
+          error: "This attendance record does not have a check-out to reopen.",
+        }
+      }
+
+      await lockGradeDates(tx, [record.employeeId], record.attendanceDate)
+
+      const prevEvents = Array.isArray(record.checkoutEvents)
+        ? record.checkoutEvents
+        : []
+      const adminEvent: AttendanceCheckoutEvent = {
+        id: createId(),
+        type: "admin_reopen",
+        at: now.toISOString(),
+        actorName: session.user.name,
+        locationMode:
+          record.checkOutLocationMode === "gps" ||
+          record.checkOutLocationMode === "manual"
+            ? record.checkOutLocationMode
+            : null,
+        locationLabel: record.checkOutManualLocation ?? null,
+        workedMinutes: record.workedMinutes,
+        isEarly: record.isEarlyCheckout,
+        earlyMinutes: record.earlyCheckoutMinutes,
+        reason: parsed.data.reason,
+      }
+
+      await tx
+        .update(attendanceRecords)
+        .set({
+          checkOutAt: null,
+          checkOutLat: null,
+          checkOutLng: null,
+          checkOutLocationMode: null,
+          checkOutManualLocation: null,
+          workedMinutes: 0,
+          isEarlyCheckout: false,
+          earlyCheckoutMinutes: 0,
+          checkoutEvents: [...prevEvents, adminEvent],
+        })
+        .where(eq(attendanceRecords.id, record.id))
+
+      await logAudit({
+        actorUserId: session.user.id,
+        actorRole: session.user.role,
+        action: "attendance.adminReopen",
+        entityType: "attendance_record",
+        entityId: record.id,
+        metadata: {
+          employeeId: record.employeeId,
+          attendanceDate: record.attendanceDate,
+          reason: parsed.data.reason,
+          previousCheckOutAt: record.checkOutAt.toISOString(),
+          previousWorkedMinutes: record.workedMinutes,
+        },
+        ipAddress: session.ipAddress,
+      })
+
+      await enqueueEmployeeGrade(record.employeeId, record.attendanceDate)
+      return {
+        ok: true as const,
+        employeeId: record.employeeId,
+        attendanceDate: record.attendanceDate,
+      }
+    })
+
+    if (!outcome.ok) {
+      return c.json({ success: false, error: outcome.error }, outcome.status)
+    }
+
+    await syncAutoGradeForEmployeeDate(
+      outcome.employeeId,
+      outcome.attendanceDate
+    ).catch((err) => console.error("[attendance] admin reopen sync failed:", err))
+
+    await invalidateCacheTags("attendance", "grades", "rankings", "audit")
+    return c.json({ success: true })
+  }
+)
+
+attendanceRoutes.patch(
+  "/:id/admin-adjust",
+  requireAdminAccess(),
+  async (c) => {
+    const session = c.get("sessionContext")!
+    const recordId = c.req.param("id")
+    const body = await c.req.json().catch(() => null)
+    const parsed = adminAdjustAttendanceSchema.safeParse(body)
+    if (!parsed.success) {
+      return c.json(
+        {
+          success: false,
+          error:
+            parsed.error.issues[0]?.message ?? "Invalid attendance adjustment.",
+        },
+        400
+      )
+    }
+
+    const now = new Date()
+    const outcome = await db.transaction(async (tx) => {
+      const [record] = await tx
+        .select()
+        .from(attendanceRecords)
+        .where(eq(attendanceRecords.id, recordId))
+        .limit(1)
+        .for("update")
+
+      if (!record) {
+        return {
+          ok: false as const,
+          status: 404 as const,
+          error: "Attendance record not found.",
+        }
+      }
+
+      if (
+        !isOwnerSuperAdmin(session) &&
+        record.employeeId === session.user.id
+      ) {
+        return {
+          ok: false as const,
+          status: 403 as const,
+          error: "Delegated admins cannot modify their own attendance record.",
+        }
+      }
+
+      const [empRow] = await tx
+        .select({ shiftId: employeeProfiles.shiftId })
+        .from(employeeProfiles)
+        .where(eq(employeeProfiles.id, record.employeeId))
+        .limit(1)
+
+      const activeShiftId = record.shiftId ?? empRow?.shiftId ?? null
+      const shiftRows = activeShiftId
+        ? await tx
+            .select({
+              startTime: shifts.startTime,
+              endTime: shifts.endTime,
+              gracePeriodMinutes: shifts.gracePeriodMinutes,
+              isFlexible: shifts.isFlexible,
+              requiredDailyMinutes: shifts.requiredDailyMinutes,
+            })
+            .from(shifts)
+            .where(eq(shifts.id, activeShiftId))
+            .limit(1)
+        : []
+      const shift = shiftRows[0] ?? null
+
+      const nextCheckInAt =
+        parsed.data.checkInTime !== undefined
+          ? new Date(`${record.attendanceDate}T${parsed.data.checkInTime}:00+03:00`)
+          : record.checkInAt
+
+      let nextCheckOutAt = record.checkOutAt
+      if (parsed.data.checkOutTime === null) {
+        nextCheckOutAt = null
+      } else if (parsed.data.checkOutTime !== undefined) {
+        nextCheckOutAt = new Date(
+          `${record.attendanceDate}T${parsed.data.checkOutTime}:00+03:00`
+        )
+      }
+
+      if (nextCheckInAt && nextCheckOutAt && nextCheckOutAt < nextCheckInAt) {
+        return {
+          ok: false as const,
+          status: 400 as const,
+          error: "Check-out time cannot be earlier than check-in time.",
+        }
+      }
+
+      await lockGradeDates(tx, [record.employeeId], record.attendanceDate)
+
+      const lateCalc = nextCheckInAt
+        ? computeLateStatus(
+            nextCheckInAt,
+            shift
+              ? {
+                  startTime: shift.startTime,
+                  gracePeriodMinutes: shift.gracePeriodMinutes,
+                  isFlexible: shift.isFlexible,
+                }
+              : null
+          )
+        : { status: record.status as "present" | "late", lateMinutes: record.lateMinutes }
+
+      const nextWorkedMinutes =
+        nextCheckInAt && nextCheckOutAt
+          ? computeWorkedMinutes(nextCheckInAt, nextCheckOutAt)
+          : 0
+      const nextEarlyMinutes = nextCheckOutAt
+        ? computeEarlyCheckoutMinutes(
+            nextCheckOutAt,
+            shift,
+            nextWorkedMinutes,
+            record.attendanceDate
+          )
+        : 0
+      const nextIsEarly = nextEarlyMinutes > 0
+
+      const prevEvents = Array.isArray(record.checkoutEvents)
+        ? record.checkoutEvents
+        : []
+      const adjustEvent: AttendanceCheckoutEvent = {
+        id: createId(),
+        type: "admin_adjust",
+        at: now.toISOString(),
+        actorName: session.user.name,
+        locationLabel:
+          parsed.data.checkOutManualLocation ??
+          record.checkOutManualLocation ??
+          null,
+        workedMinutes: nextWorkedMinutes,
+        isEarly: nextIsEarly,
+        earlyMinutes: nextEarlyMinutes,
+        reason: parsed.data.reason,
+      }
+
+      await tx
+        .update(attendanceRecords)
+        .set({
+          checkInAt: nextCheckInAt,
+          checkOutAt: nextCheckOutAt,
+          status: lateCalc.status,
+          lateMinutes: lateCalc.lateMinutes,
+          workedMinutes: nextWorkedMinutes,
+          isEarlyCheckout: nextIsEarly,
+          earlyCheckoutMinutes: nextEarlyMinutes,
+          checkInManualLocation:
+            parsed.data.checkInManualLocation !== undefined
+              ? parsed.data.checkInManualLocation
+              : record.checkInManualLocation,
+          checkOutManualLocation:
+            parsed.data.checkOutTime === null
+              ? null
+              : parsed.data.checkOutManualLocation !== undefined
+                ? parsed.data.checkOutManualLocation
+                : record.checkOutManualLocation,
+          notes:
+            parsed.data.notes !== undefined ? parsed.data.notes : record.notes,
+          checkoutEvents: [...prevEvents, adjustEvent],
+        })
+        .where(eq(attendanceRecords.id, record.id))
+
+      await logAudit({
+        actorUserId: session.user.id,
+        actorRole: session.user.role,
+        action: "attendance.adminAdjust",
+        entityType: "attendance_record",
+        entityId: record.id,
+        metadata: {
+          employeeId: record.employeeId,
+          attendanceDate: record.attendanceDate,
+          reason: parsed.data.reason,
+          before: {
+            checkInAt: record.checkInAt?.toISOString() ?? null,
+            checkOutAt: record.checkOutAt?.toISOString() ?? null,
+            workedMinutes: record.workedMinutes,
+            notes: record.notes,
+          },
+          after: {
+            checkInAt: nextCheckInAt?.toISOString() ?? null,
+            checkOutAt: nextCheckOutAt?.toISOString() ?? null,
+            workedMinutes: nextWorkedMinutes,
+            isEarlyCheckout: nextIsEarly,
+            earlyCheckoutMinutes: nextEarlyMinutes,
+            notes:
+              parsed.data.notes !== undefined
+                ? parsed.data.notes
+                : record.notes,
+          },
+        },
+        ipAddress: session.ipAddress,
+      })
+
+      await enqueueEmployeeGrade(record.employeeId, record.attendanceDate)
+      return {
+        ok: true as const,
+        employeeId: record.employeeId,
+        attendanceDate: record.attendanceDate,
+      }
+    })
+
+    if (!outcome.ok) {
+      return c.json({ success: false, error: outcome.error }, outcome.status)
+    }
+
+    await syncAutoGradeForEmployeeDate(
+      outcome.employeeId,
+      outcome.attendanceDate
+    ).catch((err) => console.error("[attendance] admin adjust sync failed:", err))
+
+    await invalidateCacheTags("attendance", "grades", "rankings", "audit")
+    return c.json({ success: true })
+  }
+)

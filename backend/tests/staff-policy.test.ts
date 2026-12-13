@@ -3,8 +3,13 @@ import { after, test } from "node:test"
 import { Hono } from "hono"
 import { PgDialect } from "drizzle-orm/pg-core"
 import { pgClient } from "../src/db/index.js"
+import { getRedis } from "../src/lib/redis.js"
+import { assertCanManageTargetEmployee } from "../src/lib/employee-policy.js"
 import { buildScopedProfileCondition } from "../src/lib/scoping.js"
-import { computeEarlyCheckoutMinutes } from "../src/lib/timezone.js"
+import {
+  computeEarlyCheckoutMinutes,
+  evaluateCheckoutGraceWindow,
+} from "../src/lib/timezone.js"
 import { type AppRole } from "../src/lib/permissions.js"
 import {
   type AppBindings,
@@ -226,6 +231,65 @@ test("early checkout detection and undo-check-out guard enforce shift boundaries
     0
   )
 
+  // Grace window boundaries: 5 minutes before shift end and 30 minutes after shift end
+  const graceBeforeExact = new Date("2026-12-12T16:55:00+03:00")
+  assert.deepEqual(
+    evaluateCheckoutGraceWindow(graceBeforeExact, fixedShift, 535, "2026-12-12"),
+    {
+      timingStatus: "on_time",
+      earlyCheckoutMinutes: 0,
+      lateCheckoutMinutes: 0,
+      noteRequired: false,
+    }
+  )
+  const earlyBeyondGrace = new Date("2026-12-12T16:54:00+03:00")
+  assert.deepEqual(
+    evaluateCheckoutGraceWindow(earlyBeyondGrace, fixedShift, 534, "2026-12-12"),
+    {
+      timingStatus: "early",
+      earlyCheckoutMinutes: 6,
+      lateCheckoutMinutes: 0,
+      noteRequired: true,
+    }
+  )
+  const graceAfterExact = new Date("2026-12-12T17:30:00+03:00")
+  assert.deepEqual(
+    evaluateCheckoutGraceWindow(graceAfterExact, fixedShift, 570, "2026-12-12"),
+    {
+      timingStatus: "on_time",
+      earlyCheckoutMinutes: 0,
+      lateCheckoutMinutes: 0,
+      noteRequired: false,
+    }
+  )
+  const lateBeyondGrace = new Date("2026-12-12T17:31:00+03:00")
+  assert.deepEqual(
+    evaluateCheckoutGraceWindow(lateBeyondGrace, fixedShift, 571, "2026-12-12"),
+    {
+      timingStatus: "late",
+      earlyCheckoutMinutes: 0,
+      lateCheckoutMinutes: 31,
+      noteRequired: true,
+    }
+  )
+  // Flexible / unassigned shift grace boundaries (475m..510m on_time, <=474m early, >=511m late)
+  assert.equal(
+    evaluateCheckoutGraceWindow(onTimeOut, null, 475, "2026-12-12").noteRequired,
+    false
+  )
+  assert.equal(
+    evaluateCheckoutGraceWindow(onTimeOut, null, 474, "2026-12-12").timingStatus,
+    "early"
+  )
+  assert.equal(
+    evaluateCheckoutGraceWindow(onTimeOut, null, 510, "2026-12-12").noteRequired,
+    false
+  )
+  assert.equal(
+    evaluateCheckoutGraceWindow(onTimeOut, null, 511, "2026-12-12").timingStatus,
+    "late"
+  )
+
   const adminUndo = await app.request("/attendance/undo-check-out", {
     method: "POST",
     headers: {
@@ -291,8 +355,167 @@ test("delegated admin supervisors retain staff workflows, gain org-wide grading 
     },
   })
   assert.equal(delegateSelfDelete.status, 400)
+
+  // Admin attendance reopen/adjust guards
+  const empReopen = await app.request("/attendance/att-1/admin-reopen", {
+    method: "POST",
+    headers: {
+      "x-test-role": "employee",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ reason: "Trying to reopen" }),
+  })
+  assert.equal(empReopen.status, 403)
+
+  const supAdjust = await app.request("/attendance/att-1/admin-adjust", {
+    method: "PATCH",
+    headers: {
+      "x-test-role": "supervisor",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ reason: "Regular supervisor blocked" }),
+  })
+  assert.equal(supAdjust.status, 403)
+
+  const delegateReopenValidation = await app.request(
+    "/attendance/att-1/admin-reopen",
+    {
+      method: "POST",
+      headers: {
+        "x-test-role": "supervisor",
+        "x-test-admin-delegate": "true",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ reason: "bad" }),
+    }
+  )
+  assert.equal(delegateReopenValidation.status, 400)
+
+  // Staff edit note & leave edit validation
+  const adminNote = await app.request("/attendance/today/note", {
+    method: "PATCH",
+    headers: {
+      "x-test-role": "super_admin",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ notes: "Admin cannot edit staff note" }),
+  })
+  assert.equal(adminNote.status, 403)
+
+  const empTaskEdit = await app.request("/tasks/task-1", {
+    method: "PATCH",
+    headers: {
+      "x-test-role": "employee",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      title: "New Title",
+      contentMarkdown: "Updated content body",
+    }),
+  })
+  assert.equal(empTaskEdit.status, 403)
+})
+
+test("assertCanManageTargetEmployee enforces owner-only protection for Super Admin, delegates, and self", () => {
+  const owner = {
+    role: "super_admin",
+    isOwnerSuperAdmin: true,
+    isDelegatedAdmin: false,
+  }
+  const delegate = {
+    role: "supervisor",
+    isOwnerSuperAdmin: false,
+    isDelegatedAdmin: true,
+  }
+
+  // Delegate can manage a regular employee or regular supervisor
+  assert.doesNotThrow(() =>
+    assertCanManageTargetEmployee(
+      delegate,
+      "sup-1",
+      { id: "emp-1", role: "employee", isAdminDelegate: false },
+      { action: "edit", nextRole: "supervisor" }
+    )
+  )
+
+  // Delegate cannot edit themselves
+  assert.throws(
+    () =>
+      assertCanManageTargetEmployee(
+        delegate,
+        "sup-1",
+        { id: "sup-1", role: "supervisor", isAdminDelegate: true },
+        { action: "edit", nextRole: "supervisor" }
+      ),
+    (err: { status?: number }) => err.status === 403
+  )
+
+  // Delegate cannot edit Super Admin or another delegate
+  assert.throws(
+    () =>
+      assertCanManageTargetEmployee(
+        delegate,
+        "sup-1",
+        { id: "admin-1", role: "super_admin", isAdminDelegate: false },
+        { action: "edit", nextRole: "super_admin" }
+      ),
+    (err: { status?: number }) => err.status === 403
+  )
+  assert.throws(
+    () =>
+      assertCanManageTargetEmployee(
+        delegate,
+        "sup-1",
+        { id: "sup-2", role: "supervisor", isAdminDelegate: true },
+        { action: "delete" }
+      ),
+    (err: { status?: number }) => err.status === 403
+  )
+
+  // Delegate cannot assign super_admin or grant admin access
+  assert.throws(
+    () =>
+      assertCanManageTargetEmployee(
+        delegate,
+        "sup-1",
+        { id: "emp-1", role: "employee", isAdminDelegate: false },
+        { action: "edit", nextRole: "super_admin" }
+      ),
+    (err: { status?: number }) => err.status === 403
+  )
+  assert.throws(
+    () =>
+      assertCanManageTargetEmployee(
+        delegate,
+        "sup-1",
+        { id: "sup-3", role: "supervisor", isAdminDelegate: false },
+        { action: "edit", nextRole: "supervisor", nextIsAdminDelegate: true }
+      ),
+    (err: { status?: number }) => err.status === 403
+  )
+
+  // Owner Super Admin can grant admin access to a supervisor, but still cannot self-delete
+  assert.doesNotThrow(() =>
+    assertCanManageTargetEmployee(
+      owner,
+      "admin-1",
+      { id: "sup-3", role: "supervisor", isAdminDelegate: false },
+      { action: "edit", nextRole: "supervisor", nextIsAdminDelegate: true }
+    )
+  )
+  assert.throws(
+    () =>
+      assertCanManageTargetEmployee(
+        owner,
+        "admin-1",
+        { id: "admin-1", role: "super_admin", isAdminDelegate: false },
+        { action: "delete" }
+      ),
+    (err: { status?: number }) => err.status === 400
+  )
 })
 
 after(async () => {
+  getRedis().disconnect()
   await pgClient.end({ timeout: 1 })
 })

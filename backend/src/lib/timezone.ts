@@ -102,6 +102,82 @@ export function computeWorkedMinutes(
 }
 
 export const DEFAULT_REQUIRED_DAILY_MINUTES = 480
+export const EARLY_CHECKOUT_GRACE_MINUTES = 5
+export const LATE_CHECKOUT_GRACE_MINUTES = 30
+
+export interface CheckoutGraceEvaluation {
+  timingStatus: "early" | "on_time" | "late"
+  earlyCheckoutMinutes: number
+  lateCheckoutMinutes: number
+  noteRequired: boolean
+}
+
+export function evaluateCheckoutGraceWindow(
+  checkOutAt: Date,
+  shift: {
+    startTime: string
+    endTime: string
+    isFlexible: boolean
+    requiredDailyMinutes: number
+  } | null,
+  workedMinutes: number,
+  attendanceDate: string
+): CheckoutGraceEvaluation {
+  let deltaMinutes: number
+  if (!shift) {
+    // Positive means checked out after required minutes; negative means before.
+    deltaMinutes = workedMinutes - DEFAULT_REQUIRED_DAILY_MINUTES
+  } else if (shift.isFlexible) {
+    deltaMinutes = workedMinutes - shift.requiredDailyMinutes
+  } else {
+    const startMinutes = parseMinutesFromHHmm(shift.startTime)
+    const endMinutes = parseMinutesFromHHmm(shift.endTime)
+    const endDateStr =
+      endMinutes <= startMinutes
+        ? addDaysToDateString(attendanceDate, 1)
+        : attendanceDate
+    const shiftEndAt = new Date(`${endDateStr}T${shift.endTime}:00+03:00`)
+    if (Number.isNaN(shiftEndAt.getTime())) {
+      return {
+        timingStatus: "on_time",
+        earlyCheckoutMinutes: 0,
+        lateCheckoutMinutes: 0,
+        noteRequired: false,
+      }
+    }
+    const diffMs = checkOutAt.getTime() - shiftEndAt.getTime()
+    deltaMinutes =
+      diffMs < 0
+        ? -Math.ceil(Math.abs(diffMs) / 60000)
+        : Math.floor(diffMs / 60000)
+  }
+
+  if (deltaMinutes < -EARLY_CHECKOUT_GRACE_MINUTES) {
+    const earlyMinutes = Math.abs(deltaMinutes)
+    return {
+      timingStatus: "early",
+      earlyCheckoutMinutes: earlyMinutes,
+      lateCheckoutMinutes: 0,
+      noteRequired: true,
+    }
+  }
+
+  if (deltaMinutes > LATE_CHECKOUT_GRACE_MINUTES) {
+    return {
+      timingStatus: "late",
+      earlyCheckoutMinutes: 0,
+      lateCheckoutMinutes: deltaMinutes,
+      noteRequired: true,
+    }
+  }
+
+  return {
+    timingStatus: "on_time",
+    earlyCheckoutMinutes: 0,
+    lateCheckoutMinutes: 0,
+    noteRequired: false,
+  }
+}
 
 export function computeEarlyCheckoutMinutes(
   checkOutAt: Date,
@@ -114,23 +190,12 @@ export function computeEarlyCheckoutMinutes(
   workedMinutes: number,
   attendanceDate: string
 ): number {
-  if (!shift) {
-    return Math.max(0, DEFAULT_REQUIRED_DAILY_MINUTES - workedMinutes)
-  }
-  if (shift.isFlexible) {
-    return Math.max(0, shift.requiredDailyMinutes - workedMinutes)
-  }
-  const startMinutes = parseMinutesFromHHmm(shift.startTime)
-  const endMinutes = parseMinutesFromHHmm(shift.endTime)
-  const endDateStr =
-    endMinutes <= startMinutes
-      ? addDaysToDateString(attendanceDate, 1)
-      : attendanceDate
-  const shiftEndAt = new Date(`${endDateStr}T${shift.endTime}:00+03:00`)
-  if (Number.isNaN(shiftEndAt.getTime())) return 0
-  const diffMs = shiftEndAt.getTime() - checkOutAt.getTime()
-  if (diffMs <= 0) return 0
-  return Math.ceil(diffMs / 60000)
+  return evaluateCheckoutGraceWindow(
+    checkOutAt,
+    shift,
+    workedMinutes,
+    attendanceDate
+  ).earlyCheckoutMinutes
 }
 
 export function formatDurationMinutes(minutes: number): string {

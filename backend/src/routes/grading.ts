@@ -26,7 +26,6 @@ import {
   syncAutoGradeForEmployeeDate,
 } from "../lib/auto-grading-server.js"
 import { cachedQuery, invalidateCacheTags } from "../lib/cache.js"
-import { STAFF_ROLES } from "../lib/permissions.js"
 import { computeLetterGrade, getEatDateString } from "../lib/timezone.js"
 import {
   type AppBindings,
@@ -351,51 +350,13 @@ gradingRoutes.post(
       )
     }
 
-    const targetRows = await db
-      .select({
-        id: employeeProfiles.id,
-        supervisorId: employeeProfiles.supervisorId,
-      })
-      .from(employeeProfiles)
-      .innerJoin(user, eq(employeeProfiles.id, user.id))
-      .where(
-        and(
-          eq(employeeProfiles.id, parsed.data.employeeId),
-          inArray(user.role, [...STAFF_ROLES])
-        )
-      )
-      .limit(1)
-
-    const target = targetRows[0]
-    if (!target) {
-      return c.json(
-        { success: false, error: "Employee profile not found." },
-        404
-      )
-    }
-
-    if (target.id === session.profile.id) {
+    if (parsed.data.employeeId === session.profile.id) {
       return c.json(
         {
           success: false,
           error: "Evaluators cannot grade their own performance.",
         },
         400
-      )
-    }
-
-    if (
-      !hasAdminAccess(session) &&
-      session.user.role === "supervisor" &&
-      target.supervisorId !== session.profile.id
-    ) {
-      return c.json(
-        {
-          success: false,
-          error:
-            "You may only evaluate employees assigned to your supervision.",
-        },
-        403
       )
     }
 
@@ -413,7 +374,7 @@ gradingRoutes.post(
         .from(performanceGrades)
         .where(
           and(
-            eq(performanceGrades.employeeId, target.id),
+            eq(performanceGrades.employeeId, parsed.data.employeeId),
             eq(performanceGrades.evaluationDate, parsed.data.evaluationDate)
           )
         )
@@ -423,12 +384,13 @@ gradingRoutes.post(
         .from(dailyReports)
         .where(
           and(
-            eq(dailyReports.employeeId, target.id),
+            eq(dailyReports.employeeId, parsed.data.employeeId),
             eq(dailyReports.reportDate, parsed.data.evaluationDate)
           )
         )
         .limit(1),
     ])
+    const target = { id: parsed.data.employeeId }
 
     const gradeId = existingGradeRows[0]?.id ?? createId()
     const dailyReportId = matchingReportRows[0]?.id ?? null
@@ -562,50 +524,13 @@ gradingRoutes.post(
       )
     }
 
-    const targetRows = await db
-      .select({
-        id: employeeProfiles.id,
-        supervisorId: employeeProfiles.supervisorId,
-      })
-      .from(employeeProfiles)
-      .innerJoin(user, eq(employeeProfiles.id, user.id))
-      .where(
-        and(
-          eq(employeeProfiles.id, parsed.data.employeeId),
-          inArray(user.role, [...STAFF_ROLES])
-        )
-      )
-      .limit(1)
-
-    const target = targetRows[0]
-    if (!target) {
-      return c.json(
-        { success: false, error: "Employee profile not found." },
-        404
-      )
-    }
-
-    if (target.id === session.profile?.id) {
+    if (parsed.data.employeeId === session.profile?.id) {
       return c.json(
         {
           success: false,
           error: "Evaluators cannot reset their own performance grade.",
         },
         400
-      )
-    }
-
-    if (
-      !hasAdminAccess(session) &&
-      session.user.role === "supervisor" &&
-      target.supervisorId !== session.profile?.id
-    ) {
-      return c.json(
-        {
-          success: false,
-          error: "You may only manage grades for your assigned team.",
-        },
-        403
       )
     }
 
