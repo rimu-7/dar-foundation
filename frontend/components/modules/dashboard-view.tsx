@@ -3,6 +3,10 @@ import "server-only"
 import type { DashboardData } from "@/lib/types/portal"
 
 import { EmployeeIdentity } from "@/components/employee-identity"
+import {
+  DashboardExecutiveCharts,
+  EmployeePersonalCharts,
+} from "@/components/modules/dashboard-charts"
 import { ServerPagination } from "@/components/server-pagination"
 import {
   Accordion,
@@ -37,10 +41,14 @@ import {
   LogOut,
   MapPin,
   MapPinCheck,
+  Pencil,
+  Search,
   Trophy,
+  Undo2,
   UserCheck,
   Users,
   UserX,
+  X,
 } from "lucide-react"
 import Link from "next/link"
 import * as React from "react"
@@ -50,24 +58,71 @@ function KpiCard({
   value,
   hint,
   icon: Icon,
+  accent = "primary",
+  badge,
 }: {
   label: string
   value: number | string
   hint: string
   icon: React.ComponentType<{ className?: string }>
+  accent?: "primary" | "emerald" | "amber" | "rose" | "blue" | "violet"
+  badge?: string
 }) {
+  const accentStyles: Record<
+    NonNullable<typeof accent>,
+    { iconBox: string; bar: string }
+  > = {
+    primary: {
+      iconBox: "bg-primary/10 text-primary",
+      bar: "bg-primary/70",
+    },
+    emerald: {
+      iconBox: "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400",
+      bar: "bg-emerald-500/80",
+    },
+    amber: {
+      iconBox: "bg-amber-500/12 text-amber-600 dark:text-amber-400",
+      bar: "bg-amber-500/80",
+    },
+    rose: {
+      iconBox: "bg-rose-500/12 text-rose-600 dark:text-rose-400",
+      bar: "bg-rose-500/80",
+    },
+    blue: {
+      iconBox: "bg-blue-500/12 text-blue-600 dark:text-blue-400",
+      bar: "bg-blue-500/80",
+    },
+    violet: {
+      iconBox: "bg-violet-500/12 text-violet-600 dark:text-violet-400",
+      bar: "bg-violet-500/80",
+    },
+  }
+  const style = accentStyles[accent]
+
   return (
-    <Card className="shadow-xs">
+    <Card className="relative overflow-hidden border-border/80 shadow-xs transition-all hover:border-border hover:shadow-sm">
+      <div className={`absolute inset-x-0 top-0 h-0.5 ${style.bar}`} />
       <CardHeader className="flex flex-row items-center justify-between pb-2">
-        <CardDescription className="text-xs font-medium tracking-wider uppercase">
+        <CardDescription className="text-[11px] font-semibold tracking-wider uppercase">
           {label}
         </CardDescription>
-        <div className="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+        <div
+          className={`flex size-8 items-center justify-center rounded-lg ${style.iconBox}`}
+        >
           <Icon className="size-4" />
         </div>
       </CardHeader>
       <CardContent>
-        <div className="text-2xl font-semibold tracking-tight">{value}</div>
+        <div className="flex items-baseline justify-between gap-2">
+          <div className="text-2xl font-bold tracking-tight tabular-nums">
+            {value}
+          </div>
+          {badge && (
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
+              {badge}
+            </span>
+          )}
+        </div>
         <p className="mt-1 text-xs text-muted-foreground">{hint}</p>
       </CardContent>
     </Card>
@@ -91,10 +146,12 @@ function ReportBadge({ status }: { status: string }) {
 
 export function DashboardView({
   role,
+  isAdminViewer = role === "super_admin",
   shiftSummary,
   data,
 }: {
   role: AppRole
+  isAdminViewer?: boolean
   shiftSummary: string
   data: DashboardData
 }) {
@@ -124,12 +181,14 @@ export function DashboardView({
             value={`${data.personalSummary.monthDaysPresent} days`}
             hint="Days checked in this month (EAT)"
             icon={MapPinCheck}
+            accent="emerald"
           />
           <KpiCard
             label="On-Time Rate"
             value={`${data.personalSummary.monthOnTimeRate}%`}
             hint={`Shift: ${shiftSummary}`}
             icon={Clock}
+            accent="blue"
           />
           <KpiCard
             label="Latest Grade"
@@ -144,6 +203,7 @@ export function DashboardView({
                 : grade?.remarks || "Reviewed by your supervisor"
             }
             icon={Award}
+            accent="violet"
           />
           <KpiCard
             label={
@@ -162,8 +222,11 @@ export function DashboardView({
             }
             hint="Month-end winner · View Hall of Fame in Rankings"
             icon={Trophy}
+            accent="amber"
           />
         </div>
+
+        <EmployeePersonalCharts data={data} />
 
         <div className="grid gap-6 lg:grid-cols-2">
           <Card className="shadow-xs">
@@ -271,6 +334,13 @@ export function DashboardView({
     )
   }
 
+  const totalStaff = Math.max(1, data.kpis.totalEmployees)
+  const presentPct = Math.round((data.kpis.presentToday / totalStaff) * 100)
+  const checkedOutPct =
+    data.kpis.presentToday > 0
+      ? Math.round((data.kpis.checkedOutToday / data.kpis.presentToday) * 100)
+      : 0
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-6">
@@ -279,89 +349,135 @@ export function DashboardView({
           value={data.kpis.totalEmployees}
           hint={role === "supervisor" ? "Assigned team" : "Active staff"}
           icon={Users}
+          accent="primary"
         />
         <KpiCard
           label="Present Today"
           value={data.kpis.presentToday}
+          badge={`${presentPct}%`}
           hint="On-time + late check-ins"
           icon={UserCheck}
+          accent="emerald"
         />
         <KpiCard
           label="Absent Today"
           value={data.kpis.absentToday}
           hint="Scheduled without check-in"
           icon={UserX}
+          accent="rose"
         />
         <KpiCard
           label="Late Arrivals"
           value={data.kpis.lateArrivals}
           hint="Past grace period"
           icon={Clock}
+          accent="amber"
         />
         <KpiCard
           label="Checked-Out"
           value={data.kpis.checkedOutToday}
+          badge={`${checkedOutPct}%`}
           hint="Completed evening sign-out"
           icon={LogOut}
+          accent="blue"
         />
         <KpiCard
           label="Pending Reports"
           value={data.kpis.pendingReports}
           hint={`${data.kpis.awaitingGrading} awaiting grading`}
           icon={FileText}
+          accent="violet"
         />
       </div>
 
+      <DashboardExecutiveCharts data={data} />
+
       <div className="grid gap-6 xl:grid-cols-[1.45fr_0.55fr]">
-        <Card className="shadow-xs">
-          <CardHeader className="gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle className="text-base">
-                Today&apos;s Attendance &amp; Report Status ({data.todayEat})
-              </CardTitle>
-              <CardDescription>
-                Live EAT status across{" "}
-                {role === "supervisor"
-                  ? "your direct reports"
-                  : "all active employees"}
-              </CardDescription>
-            </div>
-            <form
-              action="/dashboard"
-              className="flex w-full flex-wrap items-end gap-2 sm:w-auto"
-            >
-              <label className="min-w-0 flex-1 text-xs text-muted-foreground">
-                Search employees
-                <input
-                  name="search"
-                  defaultValue={data.filters.search}
-                  placeholder="Search name or DCF ID..."
-                  className="mt-1 h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground"
-                />
-              </label>
-              <label className="text-xs text-muted-foreground">
-                Attendance status
-                <select
-                  name="status"
-                  defaultValue={data.filters.status}
-                  className="mt-1 block h-9 rounded-lg border border-input bg-background px-2 text-sm text-foreground"
-                >
-                  <option value="all">All Statuses</option>
-                  <option value="present">Present</option>
-                  <option value="late">Late</option>
-                  <option value="absent">Absent</option>
-                  <option value="pending_report">Pending Reports</option>
-                </select>
-              </label>
-              <button
-                className="h-9 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground"
-                type="submit"
+        <Card className="overflow-hidden border-border/80 shadow-xs">
+          <CardHeader className="gap-4 border-b border-border/60 bg-muted/20 pb-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-base font-semibold">
+                  Today&apos;s Attendance &amp; Report Status ({data.todayEat})
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Live EAT status across{" "}
+                  {role === "supervisor" && !isAdminViewer
+                    ? "your direct reports"
+                    : "all active employees"}
+                </CardDescription>
+              </div>
+              <form
+                action="/dashboard"
+                className="flex w-full items-center gap-2 sm:w-auto"
               >
-                Apply
-              </button>
-            </form>
+                <input
+                  type="hidden"
+                  name="status"
+                  value={data.filters.status || "all"}
+                />
+                <div className="relative flex-1 sm:w-64">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    name="search"
+                    defaultValue={data.filters.search}
+                    placeholder="Search name or DCF ID..."
+                    className="h-9 w-full rounded-lg border border-input bg-background pr-3 pl-8.5 text-sm text-foreground shadow-xs outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+                <Button type="submit" size="sm">
+                  Search
+                </Button>
+                {(data.filters.search || data.filters.status !== "all") && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    nativeButton={false}
+                    render={<Link href="/dashboard" />}
+                  >
+                    <X className="size-3.5" />
+                    <span>Clear</span>
+                  </Button>
+                )}
+              </form>
+            </div>
+
+            {/* Instant Status Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ["all", "All Staff"],
+                  ["present", "Present"],
+                  ["late", "Late"],
+                  ["absent", "Absent"],
+                  ["pending_report", "Pending Reports"],
+                ] as const
+              ).map(([key, label]) => {
+                const isSelected = (data.filters.status || "all") === key
+                const params = new URLSearchParams()
+                if (data.filters.search) params.set("search", data.filters.search)
+                if (key !== "all") params.set("status", key)
+                const href = params.toString()
+                  ? `/dashboard?${params.toString()}`
+                  : "/dashboard"
+                return (
+                  <Link
+                    key={key}
+                    href={href}
+                    className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium transition-all ${
+                      isSelected
+                        ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                        : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:bg-muted/50 hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </Link>
+                )
+              })}
+            </div>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="space-y-4 pt-4">
             {filteredRows.length === 0 ? (
               <Empty className="border border-border py-10">
                 <EmptyHeader>
@@ -475,7 +591,27 @@ export function DashboardView({
                             </div>
                           </div>
 
-                          <div className="flex justify-end">
+                          <div className="flex flex-wrap justify-end gap-2">
+                            {isAdminViewer && row.checkInAt && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                nativeButton={false}
+                                render={
+                                  <Link
+                                    href={`/attendance?date=${data.todayEat}&search=${encodeURIComponent(row.employeeCode)}`}
+                                    className="no-underline!"
+                                  />
+                                }
+                              >
+                                {row.checkOutAt ? <Undo2 /> : <Pencil />}
+                                <span>
+                                  {row.checkOutAt
+                                    ? "Fix / Reopen Check-Out"
+                                    : "Manage Attendance"}
+                                </span>
+                              </Button>
+                            )}
                             <Button
                               size="sm"
                               variant="outline"

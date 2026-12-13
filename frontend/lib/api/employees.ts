@@ -1,15 +1,10 @@
 import type { ActionResult } from "@/lib/types/action-result"
+import { safeHttpsUrl } from "@/lib/validation"
 import { z } from "zod"
 import { apiRequest } from "./client"
 import { mutate } from "./mutate"
 
-const optionalPhotoUrlSchema = z
-  .string()
-  .trim()
-  .url("Photo URL must be valid")
-  .max(500)
-  .nullable()
-  .optional()
+const optionalPhotoUrlSchema = safeHttpsUrl.nullable().optional()
 
 const registerEmployeeSchema = z.object({
   name: z.string().trim().min(2, "Full name is required").max(120),

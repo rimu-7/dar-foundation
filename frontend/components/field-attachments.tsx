@@ -1,6 +1,7 @@
 "use client"
 
 import { IMAGE_ACCEPT, imageUploadError } from "@/lib/uploads"
+import { isSafeHttpsUrl } from "@/lib/validation"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -43,7 +44,7 @@ export function AttachmentGallery({
 }: AttachmentGalleryProps) {
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null)
   const cleanUrls = urls.filter(
-    (u) => typeof u === "string" && u.trim().length > 0
+    (u) => typeof u === "string" && isSafeHttpsUrl(u.trim())
   )
 
   if (cleanUrls.length === 0) return null
@@ -179,7 +180,7 @@ export function FieldAttachmentsInput({
           method: "POST",
           body: formData,
         })
-        if (!json.success || !json.url) {
+        if (!json.success || !json.url || !isSafeHttpsUrl(json.url)) {
           setUploadError(json.error ?? `Failed to upload "${file.name}".`)
           continue
         }

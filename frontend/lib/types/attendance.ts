@@ -1,7 +1,8 @@
 export interface AttendanceCheckoutEvent {
   id: string
-  type: "check_out" | "undo_check_out"
+  type: "check_out" | "undo_check_out" | "admin_reopen" | "admin_adjust"
   at: string
+  actorName?: string | null
   locationMode?: "gps" | "manual" | null
   locationLabel?: string | null
   lat?: string | null
@@ -41,6 +42,7 @@ export interface AttendanceMapRecord {
   isEarlyCheckout?: boolean
   earlyCheckoutMinutes?: number
   checkoutUndoCount?: number
+  isAdminAdjusted?: boolean
   checkoutEvents?: AttendanceCheckoutEvent[]
   notes: string | null
 }

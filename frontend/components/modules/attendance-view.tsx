@@ -69,7 +69,14 @@ import {
 } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import { checkIn, checkOut, undoCheckOut } from "@/lib/api/attendance"
+import {
+  adminAdjustAttendance,
+  adminReopenAttendance,
+  checkIn,
+  checkOut,
+  editTodayAttendanceNote,
+  undoCheckOut,
+} from "@/lib/api/attendance"
 import { API_ORIGIN } from "@/lib/api/client"
 import {
   getLocationConsent,
@@ -100,17 +107,36 @@ import {
   LogIn,
   LogOut,
   MapPin,
+  Pencil,
   RotateCcw,
   Search,
+  ShieldCheck,
+  SlidersHorizontal,
   Undo2,
   UserCheck,
+  Users,
+  X,
 } from "lucide-react"
 import { useRouter } from "next/navigation"
 import * as React from "react"
 
+function extractEatHHmm(value: Date | string | null | undefined): string {
+  if (!value) return ""
+  const d = typeof value === "string" ? new Date(value) : value
+  if (Number.isNaN(d.getTime())) return ""
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Dar_es_Salaam",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(d)
+}
+
 export function AttendanceView({
   role,
+  viewerId,
   hasAdminAccess = false,
+  isOwnerSuperAdmin = false,
   shiftLabel,
   data,
   rowHeaders,
@@ -150,6 +176,49 @@ export function AttendanceView({
   const [undoOpen, setUndoOpen] = React.useState(false)
   const [undoReason, setUndoReason] = React.useState("")
   const [undoError, setUndoError] = React.useState<string | null>(null)
+
+  // Staff edit today's note dialog state
+  const [editNoteOpen, setEditNoteOpen] = React.useState(false)
+  const [editNoteValue, setEditNoteValue] = React.useState("")
+  const [editNoteError, setEditNoteError] = React.useState<string | null>(null)
+
+  // Required note dialog for early (>5m before shift end) or late (>30m after shift end) check-out
+  const [checkoutNotePrompt, setCheckoutNotePrompt] = React.useState<{
+    timing: "early" | "late"
+    message: string
+    payload: {
+      mode: "gps" | "manual"
+      lat: number | null
+      lng: number | null
+      accuracy: number | null
+      manualLocation: string | null
+      notes: string | null
+    }
+  } | null>(null)
+  const [checkoutNoteValue, setCheckoutNoteValue] = React.useState("")
+  const [checkoutNoteError, setCheckoutNoteError] = React.useState<
+    string | null
+  >(null)
+
+  // Admin reopen / adjust dialogs state
+  const [adminReopenTarget, setAdminReopenTarget] = React.useState<
+    AttendanceViewProps["data"]["history"][number] | null
+  >(null)
+  const [adminReopenReason, setAdminReopenReason] = React.useState("")
+  const [adminReopenError, setAdminReopenError] = React.useState<string | null>(
+    null
+  )
+
+  const [adminAdjustTarget, setAdminAdjustTarget] = React.useState<
+    AttendanceViewProps["data"]["history"][number] | null
+  >(null)
+  const [adjCheckInTime, setAdjCheckInTime] = React.useState("")
+  const [adjCheckOutTime, setAdjCheckOutTime] = React.useState("")
+  const [adjCheckInLoc, setAdjCheckInLoc] = React.useState("")
+  const [adjCheckOutLoc, setAdjCheckOutLoc] = React.useState("")
+  const [adjNotes, setAdjNotes] = React.useState("")
+  const [adjReason, setAdjReason] = React.useState("")
+  const [adjError, setAdjError] = React.useState<string | null>(null)
 
   // Filters & Map selection
   const [startDate, setStartDate] = useSyncedField(data.startDate)
@@ -283,6 +352,21 @@ export function AttendanceView({
       } else {
         const res = await checkOut(payload)
         if (!res.success) {
+          if (
+            res.code === "EARLY_CHECKOUT_NOTE_REQUIRED" ||
+            res.code === "LATE_CHECKOUT_NOTE_REQUIRED"
+          ) {
+            setFallbackModalType(null)
+            setCheckoutNotePrompt({
+              timing:
+                res.code === "EARLY_CHECKOUT_NOTE_REQUIRED" ? "early" : "late",
+              message: res.error,
+              payload,
+            })
+            setCheckoutNoteValue(payload.notes ?? "")
+            setCheckoutNoteError(null)
+            return
+          }
           setFeedback({
             type: "error",
             title: "Check-out failed",
@@ -290,18 +374,27 @@ export function AttendanceView({
           })
           return
         }
+        setCheckoutNotePrompt(null)
+        setCheckoutNoteValue("")
+        setCheckoutNoteError(null)
         const isEarly = Boolean(res.data.isEarlyCheckout)
         const earlyMins = Number(res.data.earlyCheckoutMinutes ?? 0)
+        const isLate = Boolean(res.data.isLateCheckout)
+        const lateMins = Number(res.data.lateCheckoutMinutes ?? 0)
         setFeedback({
           type: isEarly ? "warning" : "success",
           title: isEarly
             ? `Early Check-Out recorded (${formatDurationMinutes(earlyMins)} early)`
-            : "Evening Check-Out completed",
+            : isLate
+              ? `Late Check-Out recorded (${formatDurationMinutes(lateMins)} after shift)`
+              : "Evening Check-Out completed",
           text: isEarly
             ? `Checked out before your shift ended (worked ${formatDurationMinutes(res.data.workedMinutes)}). If this was accidental, you can click "Undo Check-Out" below to reopen your shift.`
-            : res.data.areaName
-              ? `Checked out at ${res.data.areaName}. Worked ${formatDurationMinutes(res.data.workedMinutes)}.`
-              : `Fresh check-out GPS saved. Total worked today: ${formatDurationMinutes(res.data.workedMinutes)}.`,
+            : isLate
+              ? `Your overtime/late check-out note has been saved. Total worked today: ${formatDurationMinutes(res.data.workedMinutes)}.`
+              : res.data.areaName
+                ? `Checked out at ${res.data.areaName}. Worked ${formatDurationMinutes(res.data.workedMinutes)}.`
+                : `Fresh check-out GPS saved. Total worked today: ${formatDurationMinutes(res.data.workedMinutes)}.`,
         })
       }
 
@@ -309,6 +402,23 @@ export function AttendanceView({
       setNotes("")
       setFallbackModalType(null)
       router.refresh()
+    })
+  }
+
+  function handleCheckoutNoteSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!checkoutNotePrompt) return
+    const trimmed = checkoutNoteValue.trim()
+    if (trimmed.length < 5) {
+      setCheckoutNoteError(
+        "Please enter a brief note (at least 5 characters) before checking out."
+      )
+      return
+    }
+    setCheckoutNoteError(null)
+    submitAttendance("out", {
+      ...checkoutNotePrompt.payload,
+      notes: trimmed,
     })
   }
 
@@ -332,6 +442,98 @@ export function AttendanceView({
         type: "success",
         title: "Check-Out undone — shift reopened",
         text: `Your shift is active again. You can check out properly when your shift finishes (${res.data.remainingUndos} undo${res.data.remainingUndos === 1 ? "" : "s"} remaining today).`,
+      })
+      router.refresh()
+    })
+  }
+
+  function handleEditNoteSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    setEditNoteError(null)
+    startTransition(async () => {
+      const res = await editTodayAttendanceNote({ notes: editNoteValue })
+      if (!res.success) {
+        setEditNoteError(res.error)
+        return
+      }
+      setEditNoteOpen(false)
+      setFeedback({
+        type: "success",
+        title: "Attendance note updated",
+        text: "Your updated note for today has been saved.",
+      })
+      router.refresh()
+    })
+  }
+
+  function openAdminAdjustDialog(
+    row: AttendanceViewProps["data"]["history"][number]
+  ) {
+    setAdminAdjustTarget(row)
+    setAdjCheckInTime(extractEatHHmm(row.checkInAt))
+    setAdjCheckOutTime(extractEatHHmm(row.checkOutAt))
+    setAdjCheckInLoc(row.checkInManualLocation ?? "")
+    setAdjCheckOutLoc(row.checkOutManualLocation ?? "")
+    setAdjNotes(row.notes ?? "")
+    setAdjReason("")
+    setAdjError(null)
+  }
+
+  function handleAdminReopenSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!adminReopenTarget) return
+    setAdminReopenError(null)
+    if (adminReopenReason.trim().length < 5) {
+      setAdminReopenError("Please provide an admin reason (min 5 characters).")
+      return
+    }
+    startTransition(async () => {
+      const res = await adminReopenAttendance(adminReopenTarget.id, {
+        reason: adminReopenReason.trim(),
+      })
+      if (!res.success) {
+        setAdminReopenError(res.error)
+        return
+      }
+      const name = adminReopenTarget.employeeName
+      setAdminReopenTarget(null)
+      setAdminReopenReason("")
+      setFeedback({
+        type: "success",
+        title: `Shift reopened for ${name}`,
+        text: "The mistaken check-out was cleared and logged in the Audit Trail.",
+      })
+      router.refresh()
+    })
+  }
+
+  function handleAdminAdjustSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!adminAdjustTarget) return
+    setAdjError(null)
+    if (adjReason.trim().length < 5) {
+      setAdjError("Please provide an admin reason (min 5 characters).")
+      return
+    }
+    startTransition(async () => {
+      const res = await adminAdjustAttendance(adminAdjustTarget.id, {
+        checkInTime: adjCheckInTime.trim() || undefined,
+        checkOutTime: adjCheckOutTime.trim() ? adjCheckOutTime.trim() : null,
+        checkInManualLocation: adjCheckInLoc.trim() || null,
+        checkOutManualLocation: adjCheckOutLoc.trim() || null,
+        notes: adjNotes.trim() || null,
+        reason: adjReason.trim(),
+      })
+      if (!res.success) {
+        setAdjError(res.error)
+        return
+      }
+      const name = adminAdjustTarget.employeeName
+      setAdminAdjustTarget(null)
+      setFeedback({
+        type: "success",
+        title: `Attendance updated for ${name}`,
+        text: "Times, worked hours, and audit log have been recalculated.",
       })
       router.refresh()
     })
@@ -681,40 +883,64 @@ export function AttendanceView({
               key: "all",
               label: "Total Logs",
               value: summary.totalCount,
-              tone: "border-border bg-card",
+              icon: Users,
+              bar: "bg-primary/70",
+              iconBox: "bg-primary/10 text-primary",
+              tone: "border-border/80 bg-card",
             },
             {
               key: "present",
               label: "On Time",
               value: summary.presentCount,
-              tone: "border-emerald-500/30 bg-emerald-500/5",
+              icon: CheckCircle2,
+              bar: "bg-emerald-500/80",
+              iconBox:
+                "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400",
+              tone: "border-emerald-500/25 bg-emerald-500/[0.04]",
             },
             {
               key: "late",
               label: "Late Arrivals",
               value: summary.lateCount,
-              tone: "border-destructive/30 bg-destructive/5",
+              icon: Clock,
+              bar: "bg-rose-500/80",
+              iconBox: "bg-rose-500/12 text-rose-600 dark:text-rose-400",
+              tone: "border-rose-500/25 bg-rose-500/[0.04]",
             },
             {
               key: "active",
               label: "Active Shift",
               value: summary.activeCount,
-              tone: "border-primary/30 bg-primary/5",
+              icon: LocateFixed,
+              bar: "bg-blue-500/80",
+              iconBox: "bg-blue-500/12 text-blue-600 dark:text-blue-400",
+              tone: "border-blue-500/25 bg-blue-500/[0.04]",
             },
             {
               key: "early_checkout",
-              label: "Early Check-Outs",
+              label: "Early Out",
               value: summary.earlyCheckoutCount,
-              tone: "border-amber-500/50 bg-amber-500/10",
+              icon: AlertTriangle,
+              bar: "bg-amber-500/85",
+              iconBox: "bg-amber-500/12 text-amber-600 dark:text-amber-400",
+              tone: "border-amber-500/35 bg-amber-500/[0.06]",
             },
             {
               key: "has_undo",
-              label: "Undone Check-Outs",
+              label: "Undone",
               value: summary.undoCount,
-              tone: "border-orange-500/40 bg-orange-500/10",
+              icon: Undo2,
+              bar: "bg-orange-500/80",
+              iconBox: "bg-orange-500/12 text-orange-600 dark:text-orange-400",
+              tone: "border-orange-500/30 bg-orange-500/[0.05]",
             },
           ].map((stat) => {
             const active = statusFilter === stat.key
+            const Icon = stat.icon
+            const pct =
+              stat.key !== "all" && summary.totalCount > 0
+                ? Math.round((stat.value / summary.totalCount) * 100)
+                : null
             return (
               <button
                 key={stat.key}
@@ -724,15 +950,32 @@ export function AttendanceView({
                   setStatusFilter(stat.key)
                   navigateWithFilters({ status: stat.key, page: 1 })
                 }}
-                className={`rounded-xl border p-3 text-left transition hover:shadow-xs ${stat.tone} ${
+                className={`group relative overflow-hidden rounded-xl border p-3.5 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm ${stat.tone} ${
                   active ? "ring-2 ring-primary ring-offset-1" : ""
                 }`}
               >
-                <div className="text-xs text-muted-foreground">
-                  {stat.label}
+                <div
+                  className={`absolute inset-x-0 top-0 h-0.5 ${stat.bar}`}
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    {stat.label}
+                  </span>
+                  <span
+                    className={`flex size-7 items-center justify-center rounded-lg ${stat.iconBox}`}
+                  >
+                    <Icon className="size-3.5" />
+                  </span>
                 </div>
-                <div className="mt-1 text-2xl font-semibold tabular-nums">
-                  {stat.value}
+                <div className="mt-2 flex items-baseline justify-between gap-1.5">
+                  <span className="text-2xl font-bold tracking-tight tabular-nums">
+                    {stat.value}
+                  </span>
+                  {pct !== null && (
+                    <span className="rounded-full bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
+                      {pct}%
+                    </span>
+                  )}
                 </div>
               </button>
             )
@@ -1006,7 +1249,8 @@ export function AttendanceView({
                         : ""}
                       .
                     </div>
-                    {todayRec.canUndoCheckOut && (
+                    {(todayRec.canUndoCheckOut ??
+                      (todayRec.checkoutUndoCount ?? 0) < 2) && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <Button
                           type="button"
@@ -1024,13 +1268,92 @@ export function AttendanceView({
                           <span>Undo Check-Out &amp; Reopen Shift</span>
                         </Button>
                         <span className="text-xs text-muted-foreground">
-                          Checked out by mistake? Reopen your shift ({2 - (todayRec.checkoutUndoCount ?? 0)} left today).
+                          Checked out by mistake? Reopen your shift ({Math.max(0, 2 - (todayRec.checkoutUndoCount ?? 0))} left today).
                         </span>
                       </div>
                     )}
                   </AlertDescription>
                 </Alert>
               )}
+
+              {todayRec?.checkInAt && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+                  <div className="min-w-0 flex-1 text-muted-foreground">
+                    <span className="font-medium text-foreground">
+                      Today&apos;s Note:{" "}
+                    </span>
+                    <span className="break-words">
+                      {todayRec.notes?.trim() || "No note added yet."}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isPending}
+                    onClick={() => {
+                      setEditNoteValue(todayRec.notes ?? "")
+                      setEditNoteError(null)
+                      setEditNoteOpen(true)
+                    }}
+                  >
+                    <Pencil />
+                    <span>Edit Note</span>
+                  </Button>
+                </div>
+              )}
+
+              <Dialog
+                open={editNoteOpen}
+                onOpenChange={(open) => {
+                  if (!open && !isPending) setEditNoteOpen(false)
+                }}
+              >
+                <DialogContent className="sm:max-w-md">
+                  <DialogHeader>
+                    <DialogTitle>Edit Today&apos;s Attendance Note</DialogTitle>
+                    <DialogDescription>
+                      Fix a typo or add context to your check-in / check-out
+                      note for {data.todayEat}.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <form onSubmit={handleEditNoteSubmit}>
+                    <FieldGroup className="gap-4">
+                      {editNoteError && (
+                        <Alert variant="destructive">
+                          <AlertCircle />
+                          <AlertDescription>{editNoteError}</AlertDescription>
+                        </Alert>
+                      )}
+                      <Field>
+                        <FieldLabel htmlFor="edit-today-note">Note</FieldLabel>
+                        <Textarea
+                          id="edit-today-note"
+                          rows={3}
+                          value={editNoteValue}
+                          onChange={(e) => setEditNoteValue(e.target.value)}
+                          placeholder="Enter attendance note..."
+                          maxLength={500}
+                        />
+                      </Field>
+                      <DialogFooter>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={isPending}
+                          onClick={() => setEditNoteOpen(false)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button type="submit" disabled={isPending}>
+                          {isPending ? <Spinner /> : <Pencil />}
+                          <span>{isPending ? "Saving..." : "Save Note"}</span>
+                        </Button>
+                      </DialogFooter>
+                    </FieldGroup>
+                  </form>
+                </DialogContent>
+              </Dialog>
 
               <Dialog
                 open={undoOpen}
@@ -1102,19 +1425,24 @@ export function AttendanceView({
           </Card>
         )}
 
-        <Card className="shadow-xs">
-          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <CardTitle className="text-base">
-                {isAdminViewer
-                  ? "Search, Filter & Export Attendance"
-                  : "Search & Filter Attendance Logs"}
-              </CardTitle>
-              <CardDescription>
-                {isAdminViewer
-                  ? "Filter by date range, department, supervisor, shift, location mode, or early check-outs across both the map and logs."
-                  : "Filter attendance logs by date, status, or staff details."}
-              </CardDescription>
+        <Card className="overflow-hidden border-border/80 shadow-xs">
+          <CardHeader className="flex flex-col gap-3 border-b border-border/60 bg-muted/20 pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <SlidersHorizontal className="size-4" />
+              </div>
+              <div>
+                <CardTitle className="text-base font-semibold">
+                  {isAdminViewer
+                    ? "Attendance Filter & Export Command Bar"
+                    : "Filter Attendance Logs"}
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  {isAdminViewer
+                    ? "Instant filters sync across KPIs, live map pins, and attendance logs."
+                    : "Filter attendance logs by date, status, or staff details."}
+                </CardDescription>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {isAdminViewer && (
@@ -1124,6 +1452,7 @@ export function AttendanceView({
                   size="sm"
                   disabled={isExporting || isFiltering}
                   onClick={() => void handleExportCsv()}
+                  className="bg-background"
                 >
                   {isExporting ? <Spinner /> : <Download />}
                   <span>{isExporting ? "Exporting..." : "Export CSV"}</span>
@@ -1138,65 +1467,119 @@ export function AttendanceView({
                   disabled={isFiltering}
                 >
                   <RotateCcw />
-                  <span>Reset</span>
+                  <span>Reset All</span>
                 </Button>
               )}
             </div>
           </CardHeader>
-          <CardContent className="space-y-4">
-            {isAdminViewer && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 text-xs text-muted-foreground">
-                  Quick range:
-                </span>
-                {(
-                  [
-                    ["today", "Today"],
-                    ["yesterday", "Yesterday"],
-                    ["week", "This Week"],
-                    ["month", "This Month"],
-                  ] as const
-                ).map(([key, label]) => (
-                  <Button
+          <CardContent className="space-y-4 pt-4">
+            {/* Quick Status Filter Pills — 1-click instant filtering */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ["all", "All"],
+                  ["present", "On Time"],
+                  ["late", "Late"],
+                  ["active", "Active Shift"],
+                  ["checked_out", "Checked Out"],
+                  ["early_checkout", "Early Out"],
+                  ["has_undo", "Has Undo"],
+                ] as const
+              ).map(([key, label]) => {
+                const isSelected = statusFilter === key
+                return (
+                  <button
                     key={key}
                     type="button"
-                    size="xs"
-                    variant="outline"
                     disabled={isFiltering}
-                    onClick={() => applyDatePreset(key)}
+                    onClick={() => {
+                      setStatusFilter(key)
+                      navigateWithFilters({ status: key, page: 1 })
+                    }}
+                    className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium transition-all ${
+                      isSelected
+                        ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                        : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:bg-muted/50 hover:text-foreground"
+                    }`}
                   >
                     {label}
-                  </Button>
-                ))}
+                  </button>
+                )
+              })}
+            </div>
+
+            {isAdminViewer && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Calendar className="size-3.5 text-muted-foreground" />
+                  <span className="mr-1 text-xs font-medium text-muted-foreground">
+                    Quick range:
+                  </span>
+                  {(
+                    [
+                      ["today", "Today"],
+                      ["yesterday", "Yesterday"],
+                      ["week", "This Week"],
+                      ["month", "This Month"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={isFiltering}
+                      onClick={() => applyDatePreset(key)}
+                      className="bg-background"
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  {startDate === endDate
+                    ? `Viewing ${startDate}`
+                    : `${startDate} → ${endDate}`}
+                </span>
               </div>
             )}
 
             <form onSubmit={applyFilters}>
               <FieldGroup className="gap-3.5">
                 {role !== "employee" && (
-                  <Field>
-                    <FieldLabel htmlFor="att-search">
-                      Search Staff, Department, or Area
-                    </FieldLabel>
-                    <InputGroup>
-                      <InputGroupAddon align="inline-start">
-                        <Search />
-                      </InputGroupAddon>
-                      <InputGroupInput
-                        id="att-search"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search by name, email, DCF ID, department, or area..."
-                      />
-                    </InputGroup>
-                  </Field>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                    <Field className="flex-1">
+                      <FieldLabel htmlFor="att-search">
+                        Search Staff, Department, or Area
+                      </FieldLabel>
+                      <InputGroup>
+                        <InputGroupAddon align="inline-start">
+                          <Search />
+                        </InputGroupAddon>
+                        <InputGroupInput
+                          id="att-search"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Search by name, email, DCF ID, department, or area..."
+                        />
+                      </InputGroup>
+                    </Field>
+                    <Button
+                      type="submit"
+                      disabled={isFiltering}
+                      className="sm:w-auto"
+                    >
+                      {isFiltering ? <Spinner /> : <Search />}
+                      <span>{isFiltering ? "Filtering..." : "Search"}</span>
+                    </Button>
+                  </div>
                 )}
 
                 <div
                   className={
                     isAdminViewer
-                      ? "grid gap-3 sm:grid-cols-2"
-                      : "grid gap-3"
+                      ? "grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                      : "grid gap-3 sm:grid-cols-2"
                   }
                 >
                   <Field>
@@ -1210,7 +1593,16 @@ export function AttendanceView({
                       onChange={(e) => {
                         const val = e.target.value
                         setStartDate(val)
-                        if (!isAdminViewer || val > endDate) setEndDate(val)
+                        const nextEnd =
+                          !isAdminViewer || val > endDate ? val : endDate
+                        if (nextEnd !== endDate) setEndDate(nextEnd)
+                        if (val) {
+                          navigateWithFilters({
+                            startDate: val,
+                            endDate: nextEnd,
+                            page: 1,
+                          })
+                        }
                       }}
                     />
                   </Field>
@@ -1222,63 +1614,29 @@ export function AttendanceView({
                         type="date"
                         value={endDate}
                         min={startDate}
-                        onChange={(e) => setEndDate(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setEndDate(val)
+                          if (val) {
+                            navigateWithFilters({
+                              startDate,
+                              endDate: val,
+                              page: 1,
+                            })
+                          }
+                        }}
                       />
                     </Field>
                   )}
-                </div>
-
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel>Attendance Status</FieldLabel>
-                    <Select
-                      value={statusFilter}
-                      onValueChange={(value) => {
-                        if (value) setStatusFilter(value)
-                      }}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue>
-                          {(
-                            {
-                              all: "All Statuses",
-                              present: "Present (On Time)",
-                              late: "Late Arrivals",
-                              checked_out: "Checked Out",
-                              active: "Active Shift Only",
-                              early_checkout: "Early Check-Outs",
-                              has_undo: "Has Undo History",
-                            } as Record<string, string>
-                          )[statusFilter] ?? "All Statuses"}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">All Statuses</SelectItem>
-                        <SelectItem value="present">
-                          Present (On Time)
-                        </SelectItem>
-                        <SelectItem value="late">Late Arrivals</SelectItem>
-                        <SelectItem value="checked_out">Checked Out</SelectItem>
-                        <SelectItem value="active">
-                          Active Shift Only
-                        </SelectItem>
-                        <SelectItem value="early_checkout">
-                          Early Check-Outs
-                        </SelectItem>
-                        <SelectItem value="has_undo">
-                          Has Undo History
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-
                   {isAdminViewer && (
                     <Field>
                       <FieldLabel>Location Mode</FieldLabel>
                       <Select
                         value={locModeFilter}
                         onValueChange={(value) => {
-                          if (value) setLocModeFilter(value)
+                          if (!value) return
+                          setLocModeFilter(value)
+                          navigateWithFilters({ locationMode: value, page: 1 })
                         }}
                       >
                         <SelectTrigger className="w-full">
@@ -1311,7 +1669,9 @@ export function AttendanceView({
                       <Select
                         value={deptFilter}
                         onValueChange={(value) => {
-                          if (value) setDeptFilter(value)
+                          if (!value) return
+                          setDeptFilter(value)
+                          navigateWithFilters({ departmentId: value, page: 1 })
                         }}
                       >
                         <SelectTrigger className="w-full">
@@ -1339,7 +1699,9 @@ export function AttendanceView({
                       <Select
                         value={supFilter}
                         onValueChange={(value) => {
-                          if (value) setSupFilter(value)
+                          if (!value) return
+                          setSupFilter(value)
+                          navigateWithFilters({ supervisorId: value, page: 1 })
                         }}
                       >
                         <SelectTrigger className="w-full">
@@ -1367,7 +1729,9 @@ export function AttendanceView({
                       <Select
                         value={shiftFilter}
                         onValueChange={(value) => {
-                          if (value) setShiftFilter(value)
+                          if (!value) return
+                          setShiftFilter(value)
+                          navigateWithFilters({ shiftId: value, page: 1 })
                         }}
                       >
                         <SelectTrigger className="w-full">
@@ -1395,7 +1759,9 @@ export function AttendanceView({
                       <Select
                         value={sortFilter}
                         onValueChange={(value) => {
-                          if (value) setSortFilter(value)
+                          if (!value) return
+                          setSortFilter(value)
+                          navigateWithFilters({ sort: value, page: 1 })
                         }}
                       >
                         <SelectTrigger className="w-full">
@@ -1433,12 +1799,107 @@ export function AttendanceView({
                   </div>
                 )}
 
-                <Button type="submit" variant="outline" disabled={isFiltering}>
-                  {isFiltering ? <Spinner /> : <Clock />}
-                  <span>
-                    {isFiltering ? "Applying Filters..." : "Apply Filters"}
-                  </span>
-                </Button>
+                {/* Active Filter Chips */}
+                {hasFiltersActive && (
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-3">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      Active filters:
+                    </span>
+                    {statusFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter("all")
+                          navigateWithFilters({ status: "all", page: 1 })
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                      >
+                        <span>Status: {statusFilter.replace("_", " ")}</span>
+                        <X className="size-3" />
+                      </button>
+                    )}
+                    {searchQuery.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery("")
+                          navigateWithFilters({ search: "", page: 1 })
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                      >
+                        <span>Query: &ldquo;{searchQuery.trim()}&rdquo;</span>
+                        <X className="size-3" />
+                      </button>
+                    )}
+                    {deptFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeptFilter("all")
+                          navigateWithFilters({ departmentId: "all", page: 1 })
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                      >
+                        <span>
+                          Dept:{" "}
+                          {filterOptions.departments.find(
+                            (d) => d.id === deptFilter
+                          )?.name ?? deptFilter}
+                        </span>
+                        <X className="size-3" />
+                      </button>
+                    )}
+                    {supFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSupFilter("all")
+                          navigateWithFilters({ supervisorId: "all", page: 1 })
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                      >
+                        <span>
+                          Supervisor:{" "}
+                          {filterOptions.supervisors.find(
+                            (s) => s.id === supFilter
+                          )?.name ?? supFilter}
+                        </span>
+                        <X className="size-3" />
+                      </button>
+                    )}
+                    {shiftFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShiftFilter("all")
+                          navigateWithFilters({ shiftId: "all", page: 1 })
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                      >
+                        <span>
+                          Shift:{" "}
+                          {filterOptions.shifts.find(
+                            (s) => s.id === shiftFilter
+                          )?.name ?? shiftFilter}
+                        </span>
+                        <X className="size-3" />
+                      </button>
+                    )}
+                    {locModeFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLocModeFilter("all")
+                          navigateWithFilters({ locationMode: "all", page: 1 })
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                      >
+                        <span>Mode: {locModeFilter.toUpperCase()}</span>
+                        <X className="size-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </FieldGroup>
             </form>
           </CardContent>
@@ -1639,7 +2100,27 @@ export function AttendanceView({
                                   >
                                     <div className="space-y-0.5">
                                       <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
-                                        {ev.type === "undo_check_out" ? (
+                                        {ev.type === "admin_reopen" ? (
+                                          <Badge
+                                            variant="outline"
+                                            className="border-primary/50 bg-primary/10 text-primary"
+                                          >
+                                            Admin Reopened
+                                            {ev.actorName
+                                              ? ` · ${ev.actorName}`
+                                              : ""}
+                                          </Badge>
+                                        ) : ev.type === "admin_adjust" ? (
+                                          <Badge
+                                            variant="outline"
+                                            className="border-primary/50 bg-primary/10 text-primary"
+                                          >
+                                            Admin Adjusted
+                                            {ev.actorName
+                                              ? ` · ${ev.actorName}`
+                                              : ""}
+                                          </Badge>
+                                        ) : ev.type === "undo_check_out" ? (
                                           <Badge
                                             variant="outline"
                                             className="border-orange-500/50 bg-orange-500/10 text-orange-800 dark:text-orange-300"
@@ -1683,21 +2164,54 @@ export function AttendanceView({
                             </div>
                           )}
 
-                        {isAdminViewer && hasGps && (
-                          <div className="flex justify-end pt-1">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant={
-                                selectedMapRecordId === row.id
-                                  ? "default"
-                                  : "outline"
-                              }
-                              onClick={() => focusOnMap(row.id)}
-                            >
-                              <LocateFixed />
-                              <span>Locate on Map</span>
-                            </Button>
+                        {isAdminViewer && (
+                          <div className="flex flex-wrap justify-end gap-2 pt-1">
+                            {(isOwnerSuperAdmin ||
+                              row.employeeId !== viewerId) &&
+                              row.checkOutAt && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isPending}
+                                  onClick={() => {
+                                    setAdminReopenTarget(row)
+                                    setAdminReopenReason("")
+                                    setAdminReopenError(null)
+                                  }}
+                                >
+                                  <Undo2 />
+                                  <span>Reopen Shift</span>
+                                </Button>
+                              )}
+                            {(isOwnerSuperAdmin ||
+                              row.employeeId !== viewerId) && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isPending}
+                                onClick={() => openAdminAdjustDialog(row)}
+                              >
+                                <Pencil />
+                                <span>Edit Times / Notes</span>
+                              </Button>
+                            )}
+                            {hasGps && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={
+                                  selectedMapRecordId === row.id
+                                    ? "default"
+                                    : "outline"
+                                }
+                                onClick={() => focusOnMap(row.id)}
+                              >
+                                <LocateFixed />
+                                <span>Locate on Map</span>
+                              </Button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1727,6 +2241,286 @@ export function AttendanceView({
           )}
         </CardContent>
       </Card>
+
+      {/* Admin Reopen Shift Dialog */}
+      {/* Early / Late Check-Out Note Required Dialog */}
+      <Dialog
+        open={Boolean(checkoutNotePrompt)}
+        onOpenChange={(open) => {
+          if (!open && !isPending) {
+            setCheckoutNotePrompt(null)
+            setCheckoutNoteError(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle
+                className={
+                  checkoutNotePrompt?.timing === "early"
+                    ? "size-4 text-amber-600 dark:text-amber-400"
+                    : "size-4 text-primary"
+                }
+              />
+              <span>
+                {checkoutNotePrompt?.timing === "early"
+                  ? "Early Check-Out Note Required"
+                  : "Late / Overtime Check-Out Note Required"}
+              </span>
+            </DialogTitle>
+            <DialogDescription>
+              {checkoutNotePrompt?.timing === "early"
+                ? "You are checking out more than 5 minutes before your shift ends. Please add a brief note explaining why before completing check-out."
+                : "You are checking out more than 30 minutes after your shift ended. Please add a brief note explaining the late/overtime check-out before completing check-out."}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCheckoutNoteSubmit}>
+            <FieldGroup className="gap-4">
+              {checkoutNoteError && (
+                <Alert variant="destructive">
+                  <AlertCircle />
+                  <AlertDescription>{checkoutNoteError}</AlertDescription>
+                </Alert>
+              )}
+              <Field>
+                <FieldLabel htmlFor="checkout-required-note">
+                  {checkoutNotePrompt?.timing === "early"
+                    ? "Reason for Early Check-Out"
+                    : "Reason for Late / Overtime Check-Out"}
+                </FieldLabel>
+                <Textarea
+                  id="checkout-required-note"
+                  rows={3}
+                  value={checkoutNoteValue}
+                  onChange={(e) => setCheckoutNoteValue(e.target.value)}
+                  placeholder={
+                    checkoutNotePrompt?.timing === "early"
+                      ? "e.g. Approved medical appointment, field assignment wrapped early..."
+                      : "e.g. Stayed late to finish beneficiary distribution log..."
+                  }
+                  required
+                />
+                <p className="text-xs text-muted-foreground">
+                  Minimum 5 characters. Grace window: 5 min before to 30 min
+                  after shift end.
+                </p>
+              </Field>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isPending}
+                  onClick={() => {
+                    setCheckoutNotePrompt(null)
+                    setCheckoutNoteError(null)
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isPending || checkoutNoteValue.trim().length < 5}
+                >
+                  {isPending ? <Spinner /> : <LogOut />}
+                  <span>
+                    {isPending
+                      ? "Checking Out..."
+                      : "Submit Note & Check Out"}
+                  </span>
+                </Button>
+              </DialogFooter>
+            </FieldGroup>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(adminReopenTarget)}
+        onOpenChange={(open) => {
+          if (!open && !isPending) setAdminReopenTarget(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ShieldCheck className="size-4 text-primary" />
+              <span>Reopen Shift for {adminReopenTarget?.employeeName}</span>
+            </DialogTitle>
+            <DialogDescription>
+              Clears the mistaken check-out on {adminReopenTarget?.attendanceDate}{" "}
+              so the employee can check out again properly. Recorded permanently
+              in the Audit Log.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleAdminReopenSubmit}>
+            <FieldGroup className="gap-4">
+              {adminReopenError && (
+                <Alert variant="destructive">
+                  <AlertCircle />
+                  <AlertDescription>{adminReopenError}</AlertDescription>
+                </Alert>
+              )}
+              <Field>
+                <FieldLabel htmlFor="admin-reopen-reason">
+                  Admin Reason
+                </FieldLabel>
+                <Textarea
+                  id="admin-reopen-reason"
+                  rows={3}
+                  value={adminReopenReason}
+                  onChange={(e) => setAdminReopenReason(e.target.value)}
+                  placeholder="e.g. Employee tapped check-out by mistake and asked admin to reopen shift..."
+                  required
+                />
+              </Field>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isPending}
+                  onClick={() => setAdminReopenTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isPending || adminReopenReason.trim().length < 5}
+                >
+                  {isPending ? <Spinner /> : <Undo2 />}
+                  <span>{isPending ? "Reopening..." : "Confirm Reopen"}</span>
+                </Button>
+              </DialogFooter>
+            </FieldGroup>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Admin Adjust Attendance Dialog */}
+      <Dialog
+        open={Boolean(adminAdjustTarget)}
+        onOpenChange={(open) => {
+          if (!open && !isPending) setAdminAdjustTarget(null)
+        }}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Pencil className="size-4 text-primary" />
+              <span>
+                Edit Attendance — {adminAdjustTarget?.employeeName} (
+                {adminAdjustTarget?.attendanceDate})
+              </span>
+            </DialogTitle>
+            <DialogDescription>
+              Correct mistaken check-in/check-out times (EAT), location labels,
+              or notes. Worked hours, early check-out status, and auto-grade
+              recalculate automatically.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleAdminAdjustSubmit}>
+            <FieldGroup className="gap-3.5">
+              {adjError && (
+                <Alert variant="destructive">
+                  <AlertCircle />
+                  <AlertDescription>{adjError}</AlertDescription>
+                </Alert>
+              )}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="adj-checkin-time">
+                    Check-In Time (EAT)
+                  </FieldLabel>
+                  <Input
+                    id="adj-checkin-time"
+                    type="time"
+                    value={adjCheckInTime}
+                    onChange={(e) => setAdjCheckInTime(e.target.value)}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="adj-checkout-time">
+                    Check-Out Time (EAT)
+                  </FieldLabel>
+                  <Input
+                    id="adj-checkout-time"
+                    type="time"
+                    value={adjCheckOutTime}
+                    onChange={(e) => setAdjCheckOutTime(e.target.value)}
+                  />
+                  <FieldDescription>
+                    Leave empty to clear check-out (reopen shift).
+                  </FieldDescription>
+                </Field>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="adj-checkin-loc">
+                    Check-In Location
+                  </FieldLabel>
+                  <Input
+                    id="adj-checkin-loc"
+                    value={adjCheckInLoc}
+                    onChange={(e) => setAdjCheckInLoc(e.target.value)}
+                    placeholder="Area / work site"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="adj-checkout-loc">
+                    Check-Out Location
+                  </FieldLabel>
+                  <Input
+                    id="adj-checkout-loc"
+                    value={adjCheckOutLoc}
+                    onChange={(e) => setAdjCheckOutLoc(e.target.value)}
+                    placeholder="Area / work site"
+                  />
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel htmlFor="adj-notes">Notes</FieldLabel>
+                <Textarea
+                  id="adj-notes"
+                  rows={2}
+                  value={adjNotes}
+                  onChange={(e) => setAdjNotes(e.target.value)}
+                  placeholder="Optional attendance notes..."
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="adj-reason">
+                  Admin Adjustment Reason (Required)
+                </FieldLabel>
+                <Textarea
+                  id="adj-reason"
+                  rows={2}
+                  value={adjReason}
+                  onChange={(e) => setAdjReason(e.target.value)}
+                  placeholder="e.g. Corrected mistaken check-out time verified with supervisor..."
+                  required
+                />
+              </Field>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isPending}
+                  onClick={() => setAdminAdjustTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isPending || adjReason.trim().length < 5}
+                >
+                  {isPending ? <Spinner /> : <ShieldCheck />}
+                  <span>{isPending ? "Saving..." : "Save Adjustment"}</span>
+                </Button>
+              </DialogFooter>
+            </FieldGroup>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

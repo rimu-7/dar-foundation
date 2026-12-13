@@ -12,6 +12,16 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -21,6 +31,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import {
   Empty,
   EmptyDescription,
@@ -50,6 +68,7 @@ import {
   cancelLeaveRequest,
   reviewLeaveRequest,
   submitLeaveRequest,
+  updateLeaveRequest,
 } from "@/lib/api/leave"
 import { formatEatDateTime } from "@/lib/timezone"
 import type { LeavePagePayload, LeaveRequestItem } from "@/lib/types/leave"
@@ -60,6 +79,7 @@ import {
   CalendarOff,
   CheckCircle2,
   Clock,
+  Pencil,
   RotateCcw,
   Search,
   Send,
@@ -68,6 +88,7 @@ import {
   ThumbsUp,
   XCircle,
 } from "lucide-react"
+import { useRouter } from "next/navigation"
 import * as React from "react"
 
 type LeaveTypeKey =
@@ -178,11 +199,25 @@ export function LeaveView({
   const setSearch = (value: string) => setFilter("search", value)
   const setStatusFilter = (value: React.SetStateAction<string>) =>
     setFilter("status", value)
+  const router = useRouter()
   const [isPending, startTransition] = React.useTransition()
   const [busyId, setBusyId] = React.useState<string | null>(null)
   const [reviewerNotes, setReviewerNotes] = React.useState<
     Record<string, string>
   >({})
+  const [editingLeave, setEditingLeave] =
+    React.useState<LeaveRequestItem | null>(null)
+  const [confirmOverride, setConfirmOverride] = React.useState<{
+    req: LeaveRequestItem
+    decision: "approved" | "rejected"
+  } | null>(null)
+  const [editLeaveType, setEditLeaveType] =
+    React.useState<LeaveTypeKey>("sick")
+  const [editStartDate, setEditStartDate] = React.useState("")
+  const [editEndDate, setEditEndDate] = React.useState("")
+  const [editReason, setEditReason] = React.useState("")
+  const [editAttachments, setEditAttachments] = React.useState<string[]>([])
+  const [editError, setEditError] = React.useState<string | null>(null)
   const [feedback, setFeedback] = React.useState<{
     type: "success" | "error"
     title: string
@@ -195,6 +230,46 @@ export function LeaveView({
   const [endDate, setEndDate] = React.useState(data.todayEat)
   const [reason, setReason] = React.useState("")
   const [attachmentUrls, setAttachmentUrls] = React.useState<string[]>([])
+
+  function openEditLeave(req: LeaveRequestItem) {
+    setEditingLeave(req)
+    setEditLeaveType(
+      (req.leaveType in LEAVE_TYPE_LABELS
+        ? req.leaveType
+        : "excused") as LeaveTypeKey
+    )
+    setEditStartDate(req.startDate)
+    setEditEndDate(req.endDate)
+    setEditReason(req.reason)
+    setEditAttachments(req.attachmentUrls ?? [])
+    setEditError(null)
+  }
+
+  function handleSaveLeaveEdit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editingLeave) return
+    setEditError(null)
+    startTransition(async () => {
+      const res = await updateLeaveRequest(editingLeave.id, {
+        leaveType: editLeaveType,
+        startDate: editStartDate,
+        endDate: editEndDate,
+        reason: editReason,
+        attachmentUrls: editAttachments,
+      })
+      if (!res.success) {
+        setEditError(res.error)
+        return
+      }
+      setEditingLeave(null)
+      setFeedback({
+        type: "success",
+        title: "Leave request updated",
+        text: "Your pending leave request changes have been saved.",
+      })
+      router.refresh()
+    })
+  }
 
   function handleSubmitRequest(e: React.FormEvent) {
     e.preventDefault()
@@ -641,8 +716,10 @@ export function LeaveView({
                   const isOwn = req.employeeId === data.viewerProfileId
                   const canApproveThis =
                     canReview &&
-                    (isAdmin || (isSupervisor && !isOwn)) &&
-                    req.status !== "cancelled"
+                    !isOwn &&
+                    req.status !== "cancelled" &&
+                    (req.status === "pending" || isAdmin)
+                  const isOverrideAction = req.status !== "pending"
                   const isRowBusy = busyId === req.id
 
                   return (
@@ -727,12 +804,21 @@ export function LeaveView({
                                   size="sm"
                                   disabled={isPending && isRowBusy}
                                   onClick={() =>
-                                    handleReview(req.id, "approved")
+                                    isOverrideAction
+                                      ? setConfirmOverride({
+                                          req,
+                                          decision: "approved",
+                                        })
+                                      : handleReview(req.id, "approved")
                                   }
                                 >
                                   {isRowBusy && <Spinner />}
                                   <ThumbsUp />
-                                  <span>Approve Leave</span>
+                                  <span>
+                                    {isOverrideAction
+                                      ? "Change to Approved"
+                                      : "Approve Leave"}
+                                  </span>
                                 </Button>
                               )}
                               {canApproveThis && req.status !== "rejected" && (
@@ -742,25 +828,46 @@ export function LeaveView({
                                   variant="destructive"
                                   disabled={isPending && isRowBusy}
                                   onClick={() =>
-                                    handleReview(req.id, "rejected")
+                                    isOverrideAction
+                                      ? setConfirmOverride({
+                                          req,
+                                          decision: "rejected",
+                                        })
+                                      : handleReview(req.id, "rejected")
                                   }
                                 >
                                   {isRowBusy && <Spinner />}
                                   <ThumbsDown />
-                                  <span>Decline</span>
+                                  <span>
+                                    {isOverrideAction
+                                      ? "Change to Declined"
+                                      : "Decline"}
+                                  </span>
                                 </Button>
                               )}
                               {isOwn && req.status === "pending" && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={isPending && isRowBusy}
-                                  onClick={() => handleCancel(req.id)}
-                                >
-                                  {isRowBusy && <Spinner />}
-                                  <span>Withdraw</span>
-                                </Button>
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isPending && isRowBusy}
+                                    onClick={() => openEditLeave(req)}
+                                  >
+                                    <Pencil />
+                                    <span>Edit Request</span>
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isPending && isRowBusy}
+                                    onClick={() => handleCancel(req.id)}
+                                  >
+                                    {isRowBusy && <Spinner />}
+                                    <span>Withdraw</span>
+                                  </Button>
+                                </>
                               )}
                             </div>
                           </div>
@@ -783,6 +890,163 @@ export function LeaveView({
           )}
         </CardContent>
       </Card>
+
+      {/* Admin Leave Decision Override Confirmation AlertDialog */}
+      <AlertDialog
+        open={Boolean(confirmOverride)}
+        onOpenChange={(open) => {
+          if (!open && !isPending) setConfirmOverride(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmOverride?.decision === "approved"
+                ? "Change Leave Decision to Approved?"
+                : "Change Leave Decision to Declined?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmOverride
+                ? `This leave request for ${confirmOverride.req.employeeName} (${confirmOverride.req.startDate} → ${confirmOverride.req.endDate}) is currently ${confirmOverride.req.status}. Are you sure you want to override it to ${confirmOverride.decision === "approved" ? "Approved" : "Declined"}? This change will notify the employee and be recorded in the Audit Log.`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isPending}>
+              No, Keep Current
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={isPending}
+              variant={
+                confirmOverride?.decision === "rejected"
+                  ? "destructive"
+                  : "default"
+              }
+              onClick={() => {
+                if (!confirmOverride) return
+                const target = confirmOverride
+                setConfirmOverride(null)
+                handleReview(target.req.id, target.decision)
+              }}
+            >
+              {confirmOverride?.decision === "approved"
+                ? "Yes, Approve Leave"
+                : "Yes, Decline Leave"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <Dialog
+        open={Boolean(editingLeave)}
+        onOpenChange={(open) => {
+          if (!open && !isPending) setEditingLeave(null)
+        }}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Pencil className="size-4 text-primary" />
+              <span>Edit Pending Leave Request</span>
+            </DialogTitle>
+            <DialogDescription>
+              Update the leave type, dates, reason, or proof photos before your
+              supervisor or admin reviews it.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveLeaveEdit}>
+            <FieldGroup className="gap-3.5">
+              {editError && (
+                <Alert variant="destructive">
+                  <AlertCircle />
+                  <AlertDescription>{editError}</AlertDescription>
+                </Alert>
+              )}
+              <Field>
+                <FieldLabel>Leave Type</FieldLabel>
+                <Select
+                  value={editLeaveType}
+                  onValueChange={(v) => {
+                    if (v && v in LEAVE_TYPE_LABELS) {
+                      setEditLeaveType(v as LeaveTypeKey)
+                    }
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue>{LEAVE_TYPE_LABELS[editLeaveType]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(LEAVE_TYPE_LABELS).map(([k, label]) => (
+                      <SelectItem key={k} value={k}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="edit-leave-start">Start Date</FieldLabel>
+                  <Input
+                    id="edit-leave-start"
+                    type="date"
+                    value={editStartDate}
+                    onChange={(e) => setEditStartDate(e.target.value)}
+                    required
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="edit-leave-end">End Date</FieldLabel>
+                  <Input
+                    id="edit-leave-end"
+                    type="date"
+                    value={editEndDate}
+                    min={editStartDate}
+                    onChange={(e) => setEditEndDate(e.target.value)}
+                    required
+                  />
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel htmlFor="edit-leave-reason">Reason</FieldLabel>
+                <Textarea
+                  id="edit-leave-reason"
+                  rows={4}
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  required
+                />
+              </Field>
+              <FieldAttachmentsInput
+                urls={editAttachments}
+                onChange={setEditAttachments}
+                maxFiles={3}
+                disabled={isPending}
+                label="Supporting Photos (Optional)"
+                hint="Attach up to 3 photos."
+                namePrefix="leave-edit-proof"
+              />
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isPending}
+                  onClick={() => setEditingLeave(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isPending || editReason.trim().length < 5}
+                >
+                  {isPending ? <Spinner /> : <Pencil />}
+                  <span>{isPending ? "Saving..." : "Save Changes"}</span>
+                </Button>
+              </DialogFooter>
+            </FieldGroup>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

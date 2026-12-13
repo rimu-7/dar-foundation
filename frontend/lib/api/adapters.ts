@@ -307,18 +307,21 @@ export function createLoaders(apiRequest: ApiRequest) {
         | "inboxTasks"
         | "sentTasks"
         | "allOrgTasks"
+        | "reviewTasks"
       > & {
         viewerId: string
         recipients: (Omit<TaskRecipientOption, "profileId"> & { id: string })[]
         inboxTasks: TaskWire[]
         sentTasks: TaskWire[]
         allOrgTasks: TaskWire[]
+        reviewTasks?: TaskWire[]
       }
     >(apiPath("/tasks", parameters(params, { q: "search" })), { signal })
     const task = (row: TaskWire): TaskEntryItem => ({
       ...row,
       senderProfileId: row.senderId,
       recipientProfileId: row.recipientId,
+      reviewHistory: Array.isArray(row.reviewHistory) ? row.reviewHistory : [],
       delegatedChildren: row.delegatedChildren.map((child) => ({
         ...child,
         recipientProfileId: child.recipientId,
@@ -331,6 +334,7 @@ export function createLoaders(apiRequest: ApiRequest) {
       inboxTasks: body.inboxTasks.map(task),
       sentTasks: body.sentTasks.map(task),
       allOrgTasks: body.allOrgTasks.map(task),
+      reviewTasks: (body.reviewTasks ?? []).map(task),
     }
   }
 

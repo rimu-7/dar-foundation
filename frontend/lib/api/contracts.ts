@@ -303,6 +303,7 @@ const contracts = {
         canUndoCheckOut: z
           .union([z.literal(false), z.literal(true)])
           .optional(),
+        notes: z.union([z.null(), z.string()]).optional(),
         checkoutEvents: z
           .array(
             z.object({
@@ -310,8 +311,11 @@ const contracts = {
               type: z.union([
                 z.literal("check_out"),
                 z.literal("undo_check_out"),
+                z.literal("admin_reopen"),
+                z.literal("admin_adjust"),
               ]),
               at: z.string(),
+              actorName: z.union([z.null(), z.string()]).optional(),
               locationMode: z
                 .union([z.null(), z.literal("gps"), z.literal("manual")])
                 .optional(),
@@ -364,6 +368,9 @@ const contracts = {
           .optional(),
         earlyCheckoutMinutes: z.number().finite().optional(),
         checkoutUndoCount: z.number().finite().optional(),
+        isAdminAdjusted: z
+          .union([z.literal(false), z.literal(true)])
+          .optional(),
         checkoutEvents: z
           .array(
             z.object({
@@ -371,8 +378,11 @@ const contracts = {
               type: z.union([
                 z.literal("check_out"),
                 z.literal("undo_check_out"),
+                z.literal("admin_reopen"),
+                z.literal("admin_adjust"),
               ]),
               at: z.string(),
+              actorName: z.union([z.null(), z.string()]).optional(),
               locationMode: z
                 .union([z.null(), z.literal("gps"), z.literal("manual")])
                 .optional(),
@@ -422,6 +432,9 @@ const contracts = {
           .optional(),
         earlyCheckoutMinutes: z.number().finite().optional(),
         checkoutUndoCount: z.number().finite().optional(),
+        isAdminAdjusted: z
+          .union([z.literal(false), z.literal(true)])
+          .optional(),
         checkoutEvents: z
           .array(
             z.object({
@@ -429,8 +442,11 @@ const contracts = {
               type: z.union([
                 z.literal("check_out"),
                 z.literal("undo_check_out"),
+                z.literal("admin_reopen"),
+                z.literal("admin_adjust"),
               ]),
               at: z.string(),
+              actorName: z.union([z.null(), z.string()]).optional(),
               locationMode: z
                 .union([z.null(), z.literal("gps"), z.literal("manual")])
                 .optional(),
@@ -537,6 +553,8 @@ const contracts = {
         pendingActivities: z.union([z.null(), z.string()]),
         challengesAndComments: z.union([z.null(), z.string()]),
         eveningSubmittedAt: z.union([z.null(), z.string()]),
+        updatedAt: z.union([z.null(), z.string()]).optional(),
+        isEdited: z.union([z.literal(false), z.literal(true)]).optional(),
         attachmentUrls: z.array(z.string()),
         totalScore: z.union([z.null(), z.number().finite()]),
         letterGrade: z.union([z.null(), z.string()]),
@@ -1091,6 +1109,7 @@ const contracts = {
     }),
     todayEat: z.string(),
     viewerRole: z.string(),
+    viewerIsAdmin: z.union([z.literal(false), z.literal(true)]).optional(),
     viewerProfileId: z.union([z.null(), z.string()]),
     canSendTasks: z.union([z.literal(false), z.literal(true)]),
     recipients: z.array(
@@ -1130,15 +1149,40 @@ const contracts = {
         recipientPhone: z.string(),
         recipientImage: z.union([z.null(), z.string()]),
         recipientRole: z.string(),
+        recipientSupervisorId: z.union([z.null(), z.string()]).optional(),
         recipientDepartmentCode: z.string(),
         completionNote: z.union([z.null(), z.string()]),
         completionAttachments: z.array(z.string()),
         completedAt: z.union([z.null(), z.string()]),
+        reviewHistory: z
+          .array(
+            z.object({
+              id: z.string(),
+              stage: z.union([
+                z.literal("employee_submit"),
+                z.literal("supervisor_approve"),
+                z.literal("supervisor_return"),
+                z.literal("admin_approve"),
+                z.literal("admin_return"),
+              ]),
+              actorId: z.string(),
+              actorName: z.string(),
+              actorRole: z.string(),
+              note: z.union([z.null(), z.string()]),
+              at: z.string(),
+            })
+          )
+          .optional(),
+        supervisorReviewedAt: z.union([z.null(), z.string()]).optional(),
+        adminReviewedAt: z.union([z.null(), z.string()]).optional(),
+        lastReturnNote: z.union([z.null(), z.string()]).optional(),
+        lastReturnedByRole: z.union([z.null(), z.string()]).optional(),
         isOverdue: z.union([z.literal(false), z.literal(true)]),
         isDueToday: z.union([z.literal(false), z.literal(true)]),
         daysOverdue: z.number().finite(),
         createdAt: z.string(),
         updatedAt: z.string(),
+        isEdited: z.union([z.literal(false), z.literal(true)]).optional(),
         delegatedChildCount: z.number().finite(),
         delegatedChildrenMayBeTruncated: z.union([
           z.literal(false),
@@ -1185,15 +1229,40 @@ const contracts = {
         recipientPhone: z.string(),
         recipientImage: z.union([z.null(), z.string()]),
         recipientRole: z.string(),
+        recipientSupervisorId: z.union([z.null(), z.string()]).optional(),
         recipientDepartmentCode: z.string(),
         completionNote: z.union([z.null(), z.string()]),
         completionAttachments: z.array(z.string()),
         completedAt: z.union([z.null(), z.string()]),
+        reviewHistory: z
+          .array(
+            z.object({
+              id: z.string(),
+              stage: z.union([
+                z.literal("employee_submit"),
+                z.literal("supervisor_approve"),
+                z.literal("supervisor_return"),
+                z.literal("admin_approve"),
+                z.literal("admin_return"),
+              ]),
+              actorId: z.string(),
+              actorName: z.string(),
+              actorRole: z.string(),
+              note: z.union([z.null(), z.string()]),
+              at: z.string(),
+            })
+          )
+          .optional(),
+        supervisorReviewedAt: z.union([z.null(), z.string()]).optional(),
+        adminReviewedAt: z.union([z.null(), z.string()]).optional(),
+        lastReturnNote: z.union([z.null(), z.string()]).optional(),
+        lastReturnedByRole: z.union([z.null(), z.string()]).optional(),
         isOverdue: z.union([z.literal(false), z.literal(true)]),
         isDueToday: z.union([z.literal(false), z.literal(true)]),
         daysOverdue: z.number().finite(),
         createdAt: z.string(),
         updatedAt: z.string(),
+        isEdited: z.union([z.literal(false), z.literal(true)]).optional(),
         delegatedChildCount: z.number().finite(),
         delegatedChildrenMayBeTruncated: z.union([
           z.literal(false),
@@ -1240,15 +1309,40 @@ const contracts = {
         recipientPhone: z.string(),
         recipientImage: z.union([z.null(), z.string()]),
         recipientRole: z.string(),
+        recipientSupervisorId: z.union([z.null(), z.string()]).optional(),
         recipientDepartmentCode: z.string(),
         completionNote: z.union([z.null(), z.string()]),
         completionAttachments: z.array(z.string()),
         completedAt: z.union([z.null(), z.string()]),
+        reviewHistory: z
+          .array(
+            z.object({
+              id: z.string(),
+              stage: z.union([
+                z.literal("employee_submit"),
+                z.literal("supervisor_approve"),
+                z.literal("supervisor_return"),
+                z.literal("admin_approve"),
+                z.literal("admin_return"),
+              ]),
+              actorId: z.string(),
+              actorName: z.string(),
+              actorRole: z.string(),
+              note: z.union([z.null(), z.string()]),
+              at: z.string(),
+            })
+          )
+          .optional(),
+        supervisorReviewedAt: z.union([z.null(), z.string()]).optional(),
+        adminReviewedAt: z.union([z.null(), z.string()]).optional(),
+        lastReturnNote: z.union([z.null(), z.string()]).optional(),
+        lastReturnedByRole: z.union([z.null(), z.string()]).optional(),
         isOverdue: z.union([z.literal(false), z.literal(true)]),
         isDueToday: z.union([z.literal(false), z.literal(true)]),
         daysOverdue: z.number().finite(),
         createdAt: z.string(),
         updatedAt: z.string(),
+        isEdited: z.union([z.literal(false), z.literal(true)]).optional(),
         delegatedChildCount: z.number().finite(),
         delegatedChildrenMayBeTruncated: z.union([
           z.literal(false),
@@ -1271,12 +1365,97 @@ const contracts = {
         ),
       })
     ),
+    reviewTasks: z
+      .array(
+        z.object({
+          id: z.string(),
+          parentTaskId: z.union([z.null(), z.string()]),
+          parentTaskTitle: z.union([z.null(), z.string()]),
+          title: z.string(),
+          contentMarkdown: z.string(),
+          priority: z.string(),
+          status: z.string(),
+          dueDate: z.union([z.null(), z.string()]),
+          senderProfileId: z.string(),
+          senderName: z.string(),
+          senderCode: z.string(),
+          senderEmail: z.string(),
+          senderPhone: z.string(),
+          senderImage: z.union([z.null(), z.string()]),
+          senderRole: z.string(),
+          recipientProfileId: z.string(),
+          recipientName: z.string(),
+          recipientCode: z.string(),
+          recipientEmail: z.string(),
+          recipientPhone: z.string(),
+          recipientImage: z.union([z.null(), z.string()]),
+          recipientRole: z.string(),
+          recipientSupervisorId: z.union([z.null(), z.string()]).optional(),
+          recipientDepartmentCode: z.string(),
+          completionNote: z.union([z.null(), z.string()]),
+          completionAttachments: z.array(z.string()),
+          completedAt: z.union([z.null(), z.string()]),
+          reviewHistory: z
+            .array(
+              z.object({
+                id: z.string(),
+                stage: z.union([
+                  z.literal("employee_submit"),
+                  z.literal("supervisor_approve"),
+                  z.literal("supervisor_return"),
+                  z.literal("admin_approve"),
+                  z.literal("admin_return"),
+                ]),
+                actorId: z.string(),
+                actorName: z.string(),
+                actorRole: z.string(),
+                note: z.union([z.null(), z.string()]),
+                at: z.string(),
+              })
+            )
+            .optional(),
+          supervisorReviewedAt: z.union([z.null(), z.string()]).optional(),
+          adminReviewedAt: z.union([z.null(), z.string()]).optional(),
+          lastReturnNote: z.union([z.null(), z.string()]).optional(),
+          lastReturnedByRole: z.union([z.null(), z.string()]).optional(),
+          isOverdue: z.union([z.literal(false), z.literal(true)]),
+          isDueToday: z.union([z.literal(false), z.literal(true)]),
+          daysOverdue: z.number().finite(),
+          createdAt: z.string(),
+          updatedAt: z.string(),
+          isEdited: z.union([z.literal(false), z.literal(true)]).optional(),
+          delegatedChildCount: z.number().finite(),
+          delegatedChildrenMayBeTruncated: z.union([
+            z.literal(false),
+            z.literal(true),
+          ]),
+          delegatedChildren: z.array(
+            z.object({
+              id: z.string(),
+              recipientProfileId: z.string(),
+              recipientName: z.string(),
+              recipientCode: z.string(),
+              recipientEmail: z.string(),
+              recipientPhone: z.string(),
+              recipientImage: z.union([z.null(), z.string()]),
+              status: z.string(),
+              priority: z.string(),
+              completedAt: z.union([z.null(), z.string()]),
+              completionNote: z.union([z.null(), z.string()]),
+            })
+          ),
+        })
+      )
+      .optional(),
     summary: z.object({
       totalCount: z.number().finite(),
       inboxTotal: z.number().finite(),
       sentTotal: z.number().finite(),
       pendingCount: z.number().finite(),
       inProgressCount: z.number().finite(),
+      supervisorReviewCount: z.number().finite().optional(),
+      adminReviewCount: z.number().finite().optional(),
+      revisionRequestedCount: z.number().finite().optional(),
       delegatedCount: z.number().finite(),
       completedCount: z.number().finite(),
       urgentHighCount: z.number().finite(),
@@ -1322,6 +1501,9 @@ const contracts = {
         reviewerNote: z.union([z.null(), z.string()]),
         reviewedAt: z.union([z.null(), z.string()]),
         createdAt: z.string(),
+        updatedAt: z.string().optional(),
+        isEdited: z.union([z.literal(false), z.literal(true)]).optional(),
+        canEdit: z.union([z.literal(false), z.literal(true)]).optional(),
       })
     ),
     teamRequests: z.array(
@@ -1346,6 +1528,9 @@ const contracts = {
         reviewerNote: z.union([z.null(), z.string()]),
         reviewedAt: z.union([z.null(), z.string()]),
         createdAt: z.string(),
+        updatedAt: z.string().optional(),
+        isEdited: z.union([z.literal(false), z.literal(true)]).optional(),
+        canEdit: z.union([z.literal(false), z.literal(true)]).optional(),
       })
     ),
     summary: z.object({

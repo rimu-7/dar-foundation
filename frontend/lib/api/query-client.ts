@@ -26,7 +26,10 @@ export function getQueryClient() {
 }
 
 export async function refreshPortalData() {
-  await getQueryClient().invalidateQueries({ queryKey: ["portal"] })
+  await getQueryClient().invalidateQueries({
+    queryKey: ["portal"],
+    refetchType: "active",
+  })
   if (typeof window !== "undefined")
     window.dispatchEvent(new Event("portal:data-changed"))
 }

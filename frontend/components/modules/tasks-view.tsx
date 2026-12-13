@@ -6,6 +6,10 @@ import {
   AttachmentGallery,
   FieldAttachmentsInput,
 } from "@/components/field-attachments"
+import {
+  getTaskStageMeta,
+  TaskReviewTree,
+} from "@/components/modules/task-review-tree"
 import { OfficialTaskEditor } from "@/components/official-task-editor"
 import {
   Accordion,
@@ -17,12 +21,13 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import {
   Empty,
   EmptyDescription,
@@ -46,349 +51,194 @@ import {
 } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import { useServerPagination } from "@/hooks/use-server-pagination"
 import { useTaskRecipients } from "@/hooks/use-task-recipients"
-import { useUrlFilters } from "@/hooks/use-url-filters"
 import {
   deleteTask,
   dispatchTask,
+  reviewTask,
   sendTaskReminder,
+  updateTask,
   updateTaskStatus,
 } from "@/lib/api/tasks"
-import { formatEatDateTime } from "@/lib/timezone"
 import type { TaskEntryItem, TasksPagePayload } from "@/lib/types/tasks"
-import { cn, toSmsHref } from "@/lib/utils"
 import {
   AlertCircle,
-  AlertTriangle,
   BellRing,
-  CheckCheck,
+  Calendar,
+  Check,
   CheckCircle2,
   ClipboardList,
   Clock,
-  Forward,
   GitBranch,
-  Inbox,
-  Mail,
-  MessageSquare,
-  PenSquare,
-  Phone,
+  Pencil,
+  Play,
+  Plus,
   RotateCcw,
   Search,
   Send,
   ShieldCheck,
   Trash2,
-  Users,
+  UserCheck,
+  X,
 } from "lucide-react"
+import { useRouter } from "next/navigation"
 import * as React from "react"
-import { TaskChildren } from "./task-children"
 
-type WorkspaceSection = "inbox" | "sent" | "compose" | "all"
-type TaskStatusKey = "pending" | "in_progress" | "delegated" | "completed"
-type TaskPriorityKey = "low" | "normal" | "high" | "urgent"
-
-function CompactPersonContact({
-  prefix,
-  name,
-  email,
-  phone,
-}: {
-  prefix: string
-  name: string
-  email: string
-  phone: string
-}) {
-  const smsHref = toSmsHref(phone)
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-      <span className="font-semibold text-foreground/80">{prefix}:</span>
-      <span className="font-medium text-foreground">{name}</span>
-      <span className="inline-flex min-w-0 items-center gap-1">
-        <Mail className="size-3 shrink-0 text-primary" />
-        <span className="truncate">{email}</span>
-      </span>
-      {smsHref && phone ? (
-        <a
-          href={smsHref}
-          title={`Message ${name} via SMS / iMessage (${phone})`}
-          className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 font-medium text-primary no-underline! transition-colors hover:bg-primary/15 hover:underline!"
-        >
-          <MessageSquare className="size-3 shrink-0" />
-          <span>{phone}</span>
-        </a>
-      ) : (
-        <span className="inline-flex items-center gap-1 opacity-75">
-          <Phone className="size-3 shrink-0" />
-          <span>No phone</span>
-        </span>
-      )}
-    </div>
-  )
-}
-
-const STATUS_META: Record<
-  TaskStatusKey,
-  {
-    label: string
-    hint: string
-    icon: React.ComponentType<{ className?: string }>
-    badgeClass: string
-    borderLeft: string
-    iconPillClass: string
-    countTextClass: string
-    cardActiveClass: string
+function priorityDotClass(priority: string): string {
+  switch (priority) {
+    case "urgent":
+      return "bg-rose-500"
+    case "high":
+      return "bg-amber-500"
+    case "normal":
+      return "bg-emerald-500"
+    default:
+      return "bg-muted-foreground/50"
   }
-> = {
-  pending: {
-    label: "Pending",
-    hint: "Awaiting action",
-    icon: Clock,
-    badgeClass:
-      "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300",
-    borderLeft: "border-l-4 border-l-amber-500",
-    iconPillClass: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-    countTextClass: "text-amber-700 dark:text-amber-300",
-    cardActiveClass:
-      "border-amber-500 bg-amber-500/[0.07] ring-2 ring-amber-500/25",
-  },
-  in_progress: {
-    label: "In Progress",
-    hint: "Currently underway",
-    icon: ClipboardList,
-    badgeClass:
-      "border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-300",
-    borderLeft: "border-l-4 border-l-sky-500",
-    iconPillClass: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
-    countTextClass: "text-sky-700 dark:text-sky-300",
-    cardActiveClass: "border-sky-500 bg-sky-500/[0.07] ring-2 ring-sky-500/25",
-  },
-  delegated: {
-    label: "Delegated",
-    hint: "Forwarded to team",
-    icon: GitBranch,
-    badgeClass: "border-primary/35 bg-primary/15 text-primary",
-    borderLeft: "border-l-4 border-l-primary",
-    iconPillClass: "bg-primary/15 text-primary",
-    countTextClass: "text-primary",
-    cardActiveClass: "border-primary bg-primary/[0.07] ring-2 ring-primary/25",
-  },
-  completed: {
-    label: "Completed",
-    hint: "Finished & logged",
-    icon: CheckCircle2,
-    badgeClass:
-      "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-    borderLeft: "border-l-4 border-l-emerald-500",
-    iconPillClass: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-    countTextClass: "text-emerald-700 dark:text-emerald-300",
-    cardActiveClass:
-      "border-emerald-500 bg-emerald-500/[0.07] ring-2 ring-emerald-500/25",
-  },
-}
-
-const PRIORITY_META: Record<
-  TaskPriorityKey,
-  { label: string; badgeClass: string }
-> = {
-  low: {
-    label: "Low",
-    badgeClass: "border-border bg-muted/60 text-muted-foreground",
-  },
-  normal: {
-    label: "Normal",
-    badgeClass:
-      "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  },
-  high: {
-    label: "High",
-    badgeClass:
-      "border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300",
-  },
-  urgent: {
-    label: "Urgent",
-    badgeClass:
-      "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300",
-  },
-}
-
-function getStatusMeta(status: string) {
-  if (
-    status === "pending" ||
-    status === "in_progress" ||
-    status === "delegated" ||
-    status === "completed"
-  ) {
-    return STATUS_META[status]
-  }
-  return STATUS_META.pending
-}
-
-function getPriorityMeta(priority: string) {
-  if (
-    priority === "low" ||
-    priority === "normal" ||
-    priority === "high" ||
-    priority === "urgent"
-  ) {
-    return PRIORITY_META[priority]
-  }
-  return PRIORITY_META.normal
 }
 
 export function TasksView({
   data,
-  rowHeaders,
   briefs,
 }: {
   data: TasksPagePayload
-  rowHeaders: Record<string, React.ReactNode>
+  rowHeaders?: Record<string, React.ReactNode>
   briefs: Record<string, React.ReactNode>
 }) {
-  const isAdmin = data.viewerRole === "super_admin"
-  const isSupervisor = data.viewerRole === "supervisor"
-  const canSend = data.canSendTasks
-
-  const { values: filters, setFilter } = useUrlFilters({
-    section: data.filters.section,
-    search: data.filters.search,
-    status: data.filters.status,
-    priority: data.filters.priority,
-  })
-  const [composing, setComposing] = React.useState(false)
-  const section = composing ? "compose" : (filters.section as WorkspaceSection)
-  function setSection(value: WorkspaceSection) {
-    setComposing(value === "compose")
-    if (value !== "compose") setFilter("section", value)
-  }
-  const search = filters.search,
-    statusFilter = filters.status,
-    priorityFilter = filters.priority
-  const setSearch = (value: string) => setFilter("search", value)
-  const setStatusFilter = (value: React.SetStateAction<string>) =>
-    setFilter("status", value)
-  const setPriorityFilter = (value: string) => setFilter("priority", value)
+  const router = useRouter()
   const [isPending, startTransition] = React.useTransition()
-  const [busyTaskId, setBusyTaskId] = React.useState<string | null>(null)
-  const [noteDrafts, setNoteDrafts] = React.useState<Record<string, string>>({})
-  const [attachmentDrafts, setAttachmentDrafts] = React.useState<
-    Record<string, string[]>
-  >({})
   const [feedback, setFeedback] = React.useState<{
     type: "success" | "error"
-    title: string
     text: string
   } | null>(null)
 
-  // Composer state
+  const viewerIsAdmin = Boolean(
+    data.viewerIsAdmin || data.viewerRole === "super_admin"
+  )
+  const isSupervisor = data.viewerRole === "supervisor"
+  const isEmployee = data.viewerRole === "employee"
+
+  // URL Filters & Pagination
+  const [isFiltering, startFilterTransition] = React.useTransition()
+  const [searchInput, setSearchInput] = React.useState(data.filters.search)
+  React.useEffect(() => {
+    setSearchInput(data.filters.search)
+  }, [data.filters.search])
+
+  function updateParams(patch: Record<string, string>) {
+    const next = new URLSearchParams({
+      section: data.filters.section,
+      search: data.filters.search,
+      status: data.filters.status,
+      priority: data.filters.priority,
+      page: String(data.pagination.page),
+      pageSize: String(data.pagination.pageSize),
+    })
+    for (const [key, val] of Object.entries(patch)) {
+      if (!val || (key !== "section" && val === "all")) next.delete(key)
+      else next.set(key, val)
+    }
+    startFilterTransition(() => {
+      router.push(`/tasks?${next.toString()}`)
+    })
+  }
+
+  function applyStatusFilter(nextStatus: string) {
+    // For Admin/Supervisor, switching to a specific status should view across all scoped tasks
+    // so it never conflicts with section="review" or section="inbox".
+    const nextSection =
+      (viewerIsAdmin || isSupervisor) && nextStatus !== "all"
+        ? "all"
+        : data.filters.section
+    updateParams({ section: nextSection, status: nextStatus, page: "1" })
+  }
+
+  // Compose / Delegate Dialog state
+  const [composeOpen, setComposeOpen] = React.useState(false)
   const [title, setTitle] = React.useState("")
-  const [priority, setPriority] = React.useState<TaskPriorityKey>("normal")
+  const [contentMarkdown, setContentMarkdown] = React.useState("")
+  const [priority, setPriority] = React.useState<
+    "low" | "normal" | "high" | "urgent"
+  >("normal")
   const [dueDate, setDueDate] = React.useState("")
   const [selectedRecipients, setSelectedRecipients] = React.useState<string[]>(
     []
   )
-  const [recipientSearch, setRecipientSearch] = React.useState("")
-  const [parentTask, setParentTask] = React.useState<{
-    id: string
-    title: string
-    senderName: string
-  } | null>(null)
+  const [delegatingParent, setDelegatingParent] =
+    React.useState<TaskEntryItem | null>(null)
   const [editorSyncKey, setEditorSyncKey] = React.useState(0)
   const [editorSeedMarkdown, setEditorSeedMarkdown] = React.useState("")
-  const [contentMarkdown, setContentMarkdown] = React.useState("")
+  const [composeError, setComposeError] = React.useState<string | null>(null)
 
+  const [recipientSearch, setRecipientSearch] = React.useState("")
   const [recipientPage, setRecipientPage] = React.useState(1)
-  const recipients = useTaskRecipients(
+  const recipientQuery = useTaskRecipients(
     data.viewerProfileId,
     recipientSearch,
     recipientPage,
-    section === "compose" && canSend,
-    { items: data.recipients, pagination: data.recipientPagination }
+    composeOpen && data.canSendTasks,
+    {
+      items: data.recipients,
+      pagination: data.recipientPagination,
+    }
   )
-  const filteredRecipients = recipients.data?.items ?? []
+  const recipients = recipientQuery.data?.items ?? data.recipients
+  const hasMoreRecipients = Boolean(recipientQuery.data?.pagination.hasMore)
+  const loadingRecipients = recipientQuery.isFetching
 
-  function toggleRecipient(profileId: string) {
-    setSelectedRecipients((prev) =>
-      prev.includes(profileId)
-        ? prev.filter((id) => id !== profileId)
-        : [...prev, profileId]
-    )
-  }
+  // Employee submission note & attachment drafts per task
+  const [noteDrafts, setNoteDrafts] = React.useState<Record<string, string>>({})
+  const [attachmentDrafts, setAttachmentDrafts] = React.useState<
+    Record<string, string[]>
+  >({})
 
-  function selectAllVisibleRecipients() {
-    const visibleIds = filteredRecipients.map((r) => r.profileId)
-    const allSelected =
-      visibleIds.length > 0 &&
-      visibleIds.every((id) => selectedRecipients.includes(id))
-    if (allSelected) {
-      setSelectedRecipients((prev) =>
-        prev.filter((id) => !visibleIds.includes(id))
+  // Return-for-revision modal state
+  const [returnTarget, setReturnTarget] = React.useState<TaskEntryItem | null>(
+    null
+  )
+  const [returnNote, setReturnNote] = React.useState("")
+  const [returnError, setReturnError] = React.useState<string | null>(null)
+
+  // Edit task modal state
+  const [editingTask, setEditingTask] = React.useState<TaskEntryItem | null>(
+    null
+  )
+  const [editTitle, setEditTitle] = React.useState("")
+  const [editContent, setEditContent] = React.useState("")
+  const [editPriority, setEditPriority] = React.useState<
+    "low" | "normal" | "high" | "urgent"
+  >("normal")
+  const [editDueDate, setEditDueDate] = React.useState("")
+  const [editError, setEditError] = React.useState<string | null>(null)
+
+  function openNewTask(parent?: TaskEntryItem) {
+    setComposeError(null)
+    if (parent) {
+      setDelegatingParent(parent)
+      setTitle(parent.title)
+      setContentMarkdown(parent.contentMarkdown)
+      setEditorSeedMarkdown(parent.contentMarkdown)
+      setPriority(
+        (parent.priority as "low" | "normal" | "high" | "urgent") || "normal"
       )
+      setDueDate(parent.dueDate ?? "")
+      setSelectedRecipients([])
     } else {
-      setSelectedRecipients((prev) =>
-        Array.from(new Set([...prev, ...visibleIds]))
-      )
+      setDelegatingParent(null)
+      setTitle("")
+      setContentMarkdown("")
+      setEditorSeedMarkdown("")
+      setPriority("normal")
+      setDueDate("")
+      setSelectedRecipients([])
     }
-  }
-
-  function startDelegatingTask(task: TaskEntryItem) {
-    setFeedback(null)
-    setParentTask({
-      id: task.id,
-      title: task.title,
-      senderName: task.senderName,
-    })
-    setTitle(task.title)
-    const validPriority: TaskPriorityKey =
-      task.priority === "low" ||
-      task.priority === "normal" ||
-      task.priority === "high" ||
-      task.priority === "urgent"
-        ? task.priority
-        : "normal"
-    setPriority(validPriority)
-    setDueDate(task.dueDate ?? "")
-    setEditorSeedMarkdown(task.contentMarkdown)
-    setContentMarkdown(task.contentMarkdown)
     setEditorSyncKey((k) => k + 1)
-    setSelectedRecipients([])
-    setSection("compose")
+    setComposeOpen(true)
   }
 
-  function clearComposer() {
-    setParentTask(null)
-    setTitle("")
-    setPriority("normal")
-    setDueDate("")
-    setSelectedRecipients([])
-    setEditorSeedMarkdown("")
-    setContentMarkdown("")
-    setEditorSyncKey((k) => k + 1)
-  }
-
-  function handleDispatchSubmit(e: React.FormEvent) {
+  function handleDispatch(e: React.FormEvent) {
     e.preventDefault()
-    setFeedback(null)
-
-    if (selectedRecipients.length === 0) {
-      setFeedback({
-        type: "error",
-        title: "Select Recipient(s)",
-        text: isAdmin
-          ? "Choose at least one Supervisor to receive this directive."
-          : "Choose at least one Employee under your supervision.",
-      })
-      return
-    }
-
-    if (contentMarkdown.trim().length < 5) {
-      setFeedback({
-        type: "error",
-        title: "Task Brief Required",
-        text: "Write your official task brief inside the visual editor before sending.",
-      })
-      return
-    }
-
+    setComposeError(null)
     startTransition(async () => {
       const res = await dispatchTask({
         title,
@@ -396,1117 +246,1297 @@ export function TasksView({
         priority,
         dueDate,
         recipientProfileIds: selectedRecipients,
-        parentTaskId: parentTask?.id,
+        parentTaskId: delegatingParent?.id,
       })
-
       if (!res.success) {
-        setFeedback({
-          type: "error",
-          title: "Could Not Send Task",
-          text: res.error,
-        })
+        setComposeError(res.error)
         return
       }
-
-      const recipientRoleLabel = isAdmin ? "supervisor(s)" : "employee(s)"
+      setComposeOpen(false)
       setFeedback({
         type: "success",
-        title: parentTask
-          ? "Task Delegated to Team"
-          : "Official Task Dispatched",
-        text: `Sent "${title}" to ${res.data.createdCount} ${recipientRoleLabel} with live notification.`,
+        text: `Dispatched task to ${res.data.createdCount} staff member${res.data.createdCount === 1 ? "" : "s"}.`,
       })
-      clearComposer()
-      setSection("sent")
+      router.refresh()
     })
   }
 
   function handleStatusChange(
-    taskId: string,
+    task: TaskEntryItem,
     nextStatus: "pending" | "in_progress" | "completed"
   ) {
     setFeedback(null)
-    setBusyTaskId(taskId)
     startTransition(async () => {
-      const targetTask =
-        data.inboxTasks.find((t) => t.id === taskId) ??
-        data.allOrgTasks.find((t) => t.id === taskId)
       const res = await updateTaskStatus({
-        taskId,
+        taskId: task.id,
         status: nextStatus,
-        completionNote: noteDrafts[taskId] ?? "",
+        completionNote: noteDrafts[task.id] ?? task.completionNote ?? "",
         completionAttachments:
-          attachmentDrafts[taskId] ?? targetTask?.completionAttachments ?? [],
+          attachmentDrafts[task.id] ?? task.completionAttachments ?? [],
       })
-      setBusyTaskId(null)
       if (!res.success) {
-        setFeedback({
-          type: "error",
-          title: "Status Update Failed",
-          text: res.error,
-        })
+        setFeedback({ type: "error", text: res.error })
         return
       }
+      const resulting = res.data?.status ?? nextStatus
       setFeedback({
         type: "success",
-        title: "Task Status Updated",
-        text: `Marked task as ${getStatusMeta(nextStatus).label}.`,
+        text:
+          resulting === "under_supervisor_review"
+            ? "Submitted! Your task is now under Supervisor review."
+            : resulting === "under_admin_review"
+              ? "Submitted! Your task is now awaiting Super Admin final approval."
+              : resulting === "in_progress"
+                ? "Task marked as In Progress."
+                : "Task updated.",
       })
+      router.refresh()
     })
   }
 
-  function handleSendReminder(taskId: string) {
+  function handleApproveReview(task: TaskEntryItem) {
     setFeedback(null)
-    setBusyTaskId(taskId)
     startTransition(async () => {
-      const res = await sendTaskReminder(taskId)
-      setBusyTaskId(null)
+      const res = await reviewTask(task.id, { decision: "approve", note: "" })
       if (!res.success) {
-        setFeedback({
-          type: "error",
-          title: "Reminder Failed",
-          text: res.error,
-        })
+        setFeedback({ type: "error", text: res.error })
         return
       }
+      const resulting = res.data?.status
       setFeedback({
         type: "success",
-        title: "Reminder Sent",
-        text: "A priority nudge notification has been sent to the assignee.",
+        text:
+          resulting === "completed"
+            ? `"${task.title}" final approved and marked complete.`
+            : `"${task.title}" passed supervisor review and escalated to Super Admin.`,
       })
+      router.refresh()
     })
   }
 
-  function handleDeleteTask(taskId: string) {
-    setFeedback(null)
-    setBusyTaskId(taskId)
+  function handleReturnSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!returnTarget) return
+    setReturnError(null)
+    if (returnNote.trim().length < 5) {
+      setReturnError("Please enter a revision note (at least 5 characters).")
+      return
+    }
     startTransition(async () => {
-      const res = await deleteTask(taskId)
-      setBusyTaskId(null)
+      const res = await reviewTask(returnTarget.id, {
+        decision: "return",
+        note: returnNote.trim(),
+      })
       if (!res.success) {
-        setFeedback({
-          type: "error",
-          title: "Could Not Recall Task",
-          text: res.error,
-        })
+        setReturnError(res.error)
         return
       }
+      setReturnTarget(null)
+      setReturnNote("")
       setFeedback({
         type: "success",
-        title: "Task Recalled",
-        text: "The task directive has been removed.",
+        text: `Returned "${returnTarget.title}" to ${returnTarget.recipientName} with your revision note.`,
       })
+      router.refresh()
     })
   }
 
-  const baseList = React.useMemo(() => {
-    if (section === "all" && isAdmin) return data.allOrgTasks
-    if (section === "sent" && canSend) return data.sentTasks
-    return data.inboxTasks
-  }, [
-    canSend,
-    data.allOrgTasks,
-    data.inboxTasks,
-    data.sentTasks,
-    isAdmin,
-    section,
-  ])
+  function openEditTask(task: TaskEntryItem) {
+    setEditingTask(task)
+    setEditTitle(task.title)
+    setEditContent(task.contentMarkdown)
+    setEditPriority(
+      (task.priority as "low" | "normal" | "high" | "urgent") || "normal"
+    )
+    setEditDueDate(task.dueDate ?? "")
+    setEditError(null)
+  }
 
-  const taskPag = useServerPagination(baseList, data.pagination)
-  const hasFilters =
-    search.trim().length > 0 ||
-    statusFilter !== "all" ||
-    priorityFilter !== "all"
+  function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editingTask) return
+    setEditError(null)
+    startTransition(async () => {
+      const res = await updateTask(editingTask.id, {
+        title: editTitle,
+        contentMarkdown: editContent,
+        priority: editPriority,
+        dueDate: editDueDate,
+      })
+      if (!res.success) {
+        setEditError(res.error)
+        return
+      }
+      setEditingTask(null)
+      setFeedback({ type: "success", text: "Task updated." })
+      router.refresh()
+    })
+  }
 
-  const kpiCards: Array<{ key: TaskStatusKey; count: number }> = [
-    { key: "pending", count: data.summary.pendingCount },
-    { key: "in_progress", count: data.summary.inProgressCount },
-    { key: "delegated", count: data.summary.delegatedCount },
-    { key: "completed", count: data.summary.completedCount },
-  ]
+  function handleRemind(task: TaskEntryItem) {
+    startTransition(async () => {
+      const res = await sendTaskReminder(task.id)
+      setFeedback(
+        res.success
+          ? { type: "success", text: `Reminder sent to ${task.recipientName}.` }
+          : { type: "error", text: res.error }
+      )
+    })
+  }
 
-  const navTabs: Array<{
-    key: WorkspaceSection
-    label: string
-    badge?: number
-    icon: React.ComponentType<{ className?: string }>
-  }> = isAdmin
-    ? [
-        {
-          key: "compose",
-          label: "Send Task to Supervisors",
-          icon: PenSquare,
-        },
-        {
-          key: "sent",
-          label: "Dispatched Directives",
-          badge: data.summary.sentTotal,
-          icon: Send,
-        },
-        {
-          key: "all",
-          label: "All Cascade Tracker",
-          badge: data.summary.totalCount,
-          icon: GitBranch,
-        },
-      ]
+  function handleDelete(task: TaskEntryItem) {
+    if (!window.confirm(`Delete "${task.title}"? This cannot be undone.`)) return
+    startTransition(async () => {
+      const res = await deleteTask(task.id)
+      if (!res.success) {
+        setFeedback({ type: "error", text: res.error })
+        return
+      }
+      setFeedback({ type: "success", text: "Task deleted." })
+      router.refresh()
+    })
+  }
+
+  // Visible list for the active section
+  const activeSection = data.filters.section
+  const displayedTasks: TaskEntryItem[] =
+    activeSection === "review"
+      ? (data.reviewTasks ?? [])
+      : activeSection === "inbox"
+        ? data.inboxTasks
+        : activeSection === "sent"
+          ? data.sentTasks
+          : data.allOrgTasks
+
+  const activeCount =
+    (data.summary.pendingCount ?? 0) + (data.summary.inProgressCount ?? 0)
+  const supReviewCount = data.summary.supervisorReviewCount ?? 0
+  const adminReviewCount = data.summary.adminReviewCount ?? 0
+  const revisionCount = data.summary.revisionRequestedCount ?? 0
+  const reviewQueueBadge = viewerIsAdmin
+    ? adminReviewCount
     : isSupervisor
+      ? supReviewCount
+      : revisionCount
+
+  const hasFilters =
+    Boolean(data.filters.search) ||
+    data.filters.status !== "all" ||
+    data.filters.priority !== "all"
+
+  const tabs: Array<{ key: string; label: string; count?: number }> = [
+    ...(viewerIsAdmin || isSupervisor
       ? [
           {
-            key: "inbox",
-            label: "Admin Directives (Inbox)",
-            badge: data.summary.inboxTotal,
-            icon: Inbox,
-          },
-          {
-            key: "compose",
-            label: "Send / Delegate to Employees",
-            icon: PenSquare,
-          },
-          {
-            key: "sent",
-            label: "Sent to My Team",
-            badge: data.summary.sentTotal,
-            icon: Send,
+            key: "all",
+            label: viewerIsAdmin ? "All Tasks" : "All Team",
+            count: data.summary.totalCount,
           },
         ]
-      : [
-          {
-            key: "inbox",
-            label: "My Assigned Tasks",
-            badge: data.summary.inboxTotal,
-            icon: Inbox,
-          },
-        ]
+      : []),
+    {
+      key: "review",
+      label: viewerIsAdmin
+        ? "Admin Approval"
+        : isSupervisor
+          ? "Supervisor Review"
+          : "Needs Revision",
+      count: reviewQueueBadge,
+    },
+    ...(!viewerIsAdmin || isSupervisor
+      ? [{ key: "inbox", label: "My Inbox", count: data.summary.inboxTotal }]
+      : []),
+    ...(data.canSendTasks
+      ? [{ key: "sent", label: "Sent", count: data.summary.sentTotal }]
+      : []),
+  ]
+
+  const STATUS_LABELS: Record<string, string> = {
+    all: "All Statuses",
+    active: "Active (Pending + In Progress)",
+    pending: "Pending",
+    in_progress: "In Progress",
+    under_supervisor_review: "Supervisor Review",
+    under_admin_review: "Admin Approval",
+    revision_requested: "Revision Needed",
+    completed: "Approved & Done",
+    overdue: "Overdue",
+    due_today: "Due Today",
+  }
+
+  const PRIORITY_LABELS: Record<string, string> = {
+    all: "All Priorities",
+    urgent: "Urgent",
+    high: "High",
+    normal: "Normal",
+    low: "Low",
+  }
 
   return (
-    <div className="w-full space-y-6">
+    <div className="space-y-5">
+      {/* Minimal Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            Official Tasks
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            Employee execution → Supervisor review → Super Admin final approval
+          </p>
+        </div>
+        {data.canSendTasks && (
+          <Button size="sm" onClick={() => openNewTask()}>
+            <Plus className="size-4" />
+            <span>New Task</span>
+          </Button>
+        )}
+      </div>
+
       {feedback && (
-        <Alert
-          variant={feedback.type === "error" ? "destructive" : "default"}
-          className={
-            feedback.type === "success"
-              ? "border-emerald-500/40 bg-emerald-500/10"
-              : undefined
-          }
-        >
+        <Alert variant={feedback.type === "error" ? "destructive" : "default"}>
           {feedback.type === "error" ? (
-            <AlertCircle />
+            <AlertCircle className="size-4" />
           ) : (
-            <CheckCircle2 className="text-emerald-600 dark:text-emerald-400" />
+            <CheckCircle2 className="size-4 text-primary" />
           )}
-          <AlertTitle>{feedback.title}</AlertTitle>
+          <AlertTitle>
+            {feedback.type === "error" ? "Action failed" : "Updated"}
+          </AlertTitle>
           <AlertDescription>{feedback.text}</AlertDescription>
         </Alert>
       )}
 
-      {data.summary.overdueCount > 0 && (
-        <Alert className="border-rose-500/40 bg-rose-500/10">
-          <AlertTriangle className="text-rose-600 dark:text-rose-400" />
-          <AlertTitle className="text-rose-700 dark:text-rose-300">
-            {data.summary.overdueCount} Overdue Task
-            {data.summary.overdueCount === 1 ? "" : "s"} Require Attention
-          </AlertTitle>
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-            <span>
-              {isAdmin
-                ? "Review overdue staff tasks below and follow up with the assigned supervisor."
-                : "Past-due tasks are highlighted below so you can follow up or submit completion proof."}
-            </span>
-            <Button
+      {/* Minimal 4-Card Pipeline Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          {
+            label: "Active / Open",
+            value: activeCount,
+            status: "active",
+            icon: Clock,
+            accent: "text-amber-600 dark:text-amber-400 bg-amber-500/10",
+          },
+          {
+            label: "Supervisor Review",
+            value: supReviewCount,
+            status: "under_supervisor_review",
+            icon: UserCheck,
+            accent: "text-blue-600 dark:text-blue-400 bg-blue-500/10",
+          },
+          {
+            label: "Admin Approval",
+            value: adminReviewCount,
+            status: "under_admin_review",
+            icon: ShieldCheck,
+            accent: "text-violet-600 dark:text-violet-400 bg-violet-500/10",
+          },
+          {
+            label: "Approved & Done",
+            value: data.summary.completedCount ?? 0,
+            status: "completed",
+            icon: CheckCircle2,
+            accent: "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10",
+          },
+        ].map((card) => {
+          const Icon = card.icon
+          const selected = data.filters.status === card.status
+          return (
+            <button
+              key={card.label}
               type="button"
-              size="xs"
-              variant="destructive"
-              onClick={() => {
-                if (section === "compose") {
-                  setSection(isAdmin ? "sent" : "inbox")
-                }
-                setStatusFilter("overdue")
-              }}
+              disabled={isFiltering}
+              onClick={() =>
+                applyStatusFilter(selected ? "all" : card.status)
+              }
+              className={`flex items-center justify-between rounded-xl border bg-card px-4 py-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-xs ${
+                selected
+                  ? "border-primary ring-2 ring-primary/20"
+                  : "border-border/80"
+              }`}
             >
-              Show Overdue ({data.summary.overdueCount})
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {/* Tasks Workspace Navigation Bar */}
-      <Card className="w-full shadow-xs">
-        <CardHeader className="gap-4 pb-4">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <ClipboardList className="size-4 text-primary" />
-                  <span>Official Task Dispatch &amp; Delegation</span>
-                </CardTitle>
-                <Badge variant="outline" className="gap-1">
-                  <ShieldCheck className="size-3 text-primary" />
-                  <span>
-                    {isAdmin
-                      ? "Admin -> Supervisors"
-                      : isSupervisor
-                        ? "Admin -> You -> Employees"
-                        : "Assigned by Supervisor"}
-                  </span>
-                </Badge>
+              <div>
+                <div className="text-[11px] font-medium text-muted-foreground">
+                  {card.label}
+                </div>
+                <div className="mt-0.5 text-2xl font-semibold tracking-tight tabular-nums">
+                  {card.value}
+                </div>
               </div>
-              <CardDescription>
-                {isAdmin
-                  ? "Compose structured directives for Supervisors using the rich formatting bar and track team delegation."
-                  : isSupervisor
-                    ? "Review Admin tasks and forward or assign official briefs directly to your supervised employees."
-                    : "Read official task briefs assigned to you and report progress or completion notes."}
-              </CardDescription>
-            </div>
+              <div
+                className={`flex size-9 items-center justify-center rounded-lg ${card.accent}`}
+              >
+                <Icon className="size-4" />
+              </div>
+            </button>
+          )
+        })}
+      </div>
 
-            {/* Dedicated Task Navigation Bar */}
-            <nav
-              aria-label="Task workspace sections"
-              className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-muted/35 p-1"
-            >
-              {navTabs.map((tab) => {
-                const Icon = tab.icon
-                const active = section === tab.key
-                return (
-                  <Button
-                    key={tab.key}
-                    type="button"
-                    size="sm"
-                    variant={active ? "default" : "ghost"}
-                    onClick={() => setSection(tab.key)}
-                    className={cn(
-                      "gap-1.5",
-                      !active && "text-muted-foreground"
-                    )}
-                  >
-                    <Icon className="size-3.5" />
-                    <span>{tab.label}</span>
-                    {tab.badge !== undefined && (
-                      <Badge
-                        variant={active ? "secondary" : "outline"}
-                        className="ml-0.5 px-1.5 py-0 text-[10px]"
-                      >
-                        {tab.badge}
-                      </Badge>
-                    )}
-                  </Button>
-                )
-              })}
-            </nav>
-          </div>
-
-          {/* Interactive Color-Coded Status KPIs */}
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {kpiCards.map((kpi) => {
-              const meta = STATUS_META[kpi.key]
-              const Icon = meta.icon
-              const isSelected =
-                statusFilter === kpi.key && section !== "compose"
+      {/* Unified Minimal Tabs + Filter Bar */}
+      <div className="space-y-3 rounded-xl border border-border/80 bg-card p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Segmented Section Tabs */}
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted/50 p-1">
+            {tabs.map((tab) => {
+              const active = activeSection === tab.key
               return (
                 <button
-                  key={kpi.key}
+                  key={tab.key}
                   type="button"
-                  onClick={() => {
-                    if (section === "compose") {
-                      setSection(isAdmin ? "sent" : "inbox")
-                    }
-                    setStatusFilter((prev) =>
-                      prev === kpi.key ? "all" : kpi.key
-                    )
-                  }}
-                  aria-pressed={isSelected}
-                  className={cn(
-                    "flex items-center justify-between gap-3 rounded-xl border border-border bg-background p-3.5 text-left transition-all hover:bg-muted/35",
-                    isSelected && meta.cardActiveClass
-                  )}
+                  disabled={isFiltering}
+                  onClick={() =>
+                    updateParams({ section: tab.key, status: "all", page: "1" })
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
+                    active
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
                 >
-                  <div className="flex min-w-0 items-center gap-3">
+                  <span>{tab.label}</span>
+                  {typeof tab.count === "number" && tab.count > 0 && (
                     <span
-                      className={cn(
-                        "flex size-9 shrink-0 items-center justify-center rounded-lg",
-                        meta.iconPillClass
-                      )}
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                        tab.key === "review"
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground"
+                      }`}
                     >
-                      <Icon className="size-4" />
+                      {tab.count}
                     </span>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-foreground">
-                        {meta.label}
-                      </div>
-                      <div className="truncate text-[11px] text-muted-foreground">
-                        {meta.hint}
-                      </div>
-                    </div>
-                  </div>
-                  <div
-                    className={cn(
-                      "text-xl font-bold tabular-nums",
-                      meta.countTextClass
-                    )}
-                  >
-                    {kpi.count}
-                  </div>
+                  )}
                 </button>
               )
             })}
           </div>
-        </CardHeader>
-      </Card>
 
-      {/* Visual Rich Composer (Admin -> Supervisors, Supervisor -> Employees) */}
-      {canSend && section === "compose" && (
-        <Card className="w-full overflow-hidden border-t-4 border-t-primary shadow-xs">
-          <CardHeader className="bg-muted/20 pb-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <PenSquare className="size-4 text-primary" />
-                  <span>
-                    {parentTask
-                      ? "Delegate Admin Task to Your Employees"
-                      : isAdmin
-                        ? "Compose Official Task for Supervisors"
-                        : "Compose Task for Your Supervised Team"}
-                  </span>
-                </CardTitle>
-                <CardDescription>
-                  Format headings, bold, italic, and bullet lists visually using
-                  the editor bar—no markdown code required.
-                </CardDescription>
-              </div>
-              {parentTask && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={clearComposer}
-                >
-                  <RotateCcw />
-                  <span>Clear Draft</span>
-                </Button>
+          {revisionCount > 0 && (
+            <button
+              type="button"
+              onClick={() => applyStatusFilter("revision_requested")}
+              className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-500/15 dark:text-rose-300"
+            >
+              <RotateCcw className="size-3" />
+              <span>{revisionCount} Revision Requested</span>
+            </button>
+          )}
+        </div>
+
+        {/* 1-Click Quick Status Pills */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ["all", "All"],
+              ["active", "Active"],
+              ["under_supervisor_review", "Supervisor Review"],
+              ["under_admin_review", "Admin Approval"],
+              ["revision_requested", "Revision Needed"],
+              ["completed", "Approved & Done"],
+              ["overdue", "Overdue"],
+            ] as const
+          ).map(([key, label]) => {
+            const isSelected = data.filters.status === key
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={isFiltering}
+                onClick={() => applyStatusFilter(key)}
+                className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium transition-all ${
+                  isSelected
+                    ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                    : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:bg-muted/50 hover:text-foreground"
+                }`}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Clean 1-row Search + Filters */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            updateParams({ search: searchInput.trim(), page: "1" })
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <div className="min-w-[200px] flex-1">
+            <InputGroup>
+              <InputGroupAddon align="inline-start">
+                <Search className="size-3.5" />
+              </InputGroupAddon>
+              <InputGroupInput
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search title, instructions, or staff name..."
+              />
+            </InputGroup>
+          </div>
+
+          <Select
+            value={data.filters.status}
+            onValueChange={(v) => {
+              if (v) applyStatusFilter(v)
+            }}
+          >
+            <SelectTrigger className="w-[185px]">
+              <SelectValue>
+                {STATUS_LABELS[data.filters.status] ?? "All Statuses"}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Statuses</SelectItem>
+              <SelectItem value="active">Active (Pending + In Progress)</SelectItem>
+              <SelectItem value="pending">Pending</SelectItem>
+              <SelectItem value="in_progress">In Progress</SelectItem>
+              <SelectItem value="under_supervisor_review">
+                Supervisor Review
+              </SelectItem>
+              <SelectItem value="under_admin_review">Admin Approval</SelectItem>
+              <SelectItem value="revision_requested">
+                Revision Needed
+              </SelectItem>
+              <SelectItem value="completed">Approved &amp; Done</SelectItem>
+              <SelectItem value="overdue">Overdue</SelectItem>
+              <SelectItem value="due_today">Due Today</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={data.filters.priority}
+            onValueChange={(v) => {
+              if (v) updateParams({ priority: v, page: "1" })
+            }}
+          >
+            <SelectTrigger className="w-[145px]">
+              <SelectValue>
+                {PRIORITY_LABELS[data.filters.priority] ?? "All Priorities"}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Priorities</SelectItem>
+              <SelectItem value="urgent">Urgent</SelectItem>
+              <SelectItem value="high">High</SelectItem>
+              <SelectItem value="normal">Normal</SelectItem>
+              <SelectItem value="low">Low</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Button type="submit" size="sm" variant="secondary" disabled={isFiltering}>
+            {isFiltering ? <Spinner /> : "Search"}
+          </Button>
+
+          {hasFilters && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setSearchInput("")
+                updateParams({
+                  search: "",
+                  status: "all",
+                  priority: "all",
+                  page: "1",
+                })
+              }}
+            >
+              <X className="size-3.5" />
+              <span>Reset</span>
+            </Button>
+          )}
+        </form>
+
+        {/* Active Filter Chips */}
+        {hasFilters && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Active filters:
+            </span>
+            {data.filters.status !== "all" && (
+              <button
+                type="button"
+                onClick={() => updateParams({ status: "all", page: "1" })}
+                className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+              >
+                <span>
+                  Status: {STATUS_LABELS[data.filters.status] ?? data.filters.status}
+                </span>
+                <X className="size-3" />
+              </button>
+            )}
+            {data.filters.priority !== "all" && (
+              <button
+                type="button"
+                onClick={() => updateParams({ priority: "all", page: "1" })}
+                className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+              >
+                <span>
+                  Priority:{" "}
+                  {PRIORITY_LABELS[data.filters.priority] ?? data.filters.priority}
+                </span>
+                <X className="size-3" />
+              </button>
+            )}
+            {data.filters.search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("")
+                  updateParams({ search: "", page: "1" })
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+              >
+                <span>Search: &ldquo;{data.filters.search}&rdquo;</span>
+                <X className="size-3" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Minimal Scannable Task List */}
+      {displayedTasks.length === 0 ? (
+        <Empty className="rounded-xl border border-border/80 bg-card py-12">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <ClipboardList />
+            </EmptyMedia>
+            <EmptyTitle>No tasks in this view</EmptyTitle>
+            <EmptyDescription>
+              {activeSection === "review"
+                ? "You are all caught up — no tasks are waiting for your review right now."
+                : "Adjust your filters or create a new task to get started."}
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <Accordion
+          multiple
+          className="overflow-hidden rounded-xl border border-border/80 bg-card"
+        >
+          {displayedTasks.map((task) => {
+            const stage = getTaskStageMeta(task.status)
+            const isRecipient = task.recipientProfileId === data.viewerProfileId
+            const isSender = task.senderProfileId === data.viewerProfileId
+
+            const canEmployeeAct =
+              isRecipient &&
+              (task.status === "pending" ||
+                task.status === "in_progress" ||
+                task.status === "revision_requested")
+
+            const canSupervisorReview =
+              task.status === "under_supervisor_review" &&
+              (isSupervisor || viewerIsAdmin) &&
+              (task.recipientSupervisorId === data.viewerProfileId ||
+                isSender ||
+                viewerIsAdmin)
+
+            const canAdminReview =
+              task.status === "under_admin_review" && viewerIsAdmin
+
+            const canManage = isSender || viewerIsAdmin
+
+            return (
+              <AccordionItem key={task.id} value={task.id}>
+                <AccordionTrigger className="px-4 py-3.5 hover:bg-muted/25 hover:no-underline">
+                  <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        title={`Priority: ${task.priority}`}
+                        className={`size-2 shrink-0 rounded-full ${priorityDotClass(task.priority)}`}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {task.title}
+                          </span>
+                          {task.parentTaskId && (
+                            <Badge
+                              variant="outline"
+                              className="h-5 gap-1 px-1.5 text-[10px] text-muted-foreground"
+                            >
+                              <GitBranch className="size-2.5" />
+                              Sub-task
+                            </Badge>
+                          )}
+                          {task.isEdited && (
+                            <Badge
+                              variant="secondary"
+                              className="h-5 px-1.5 text-[10px]"
+                            >
+                              Edited
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          <EmployeeIdentity
+                            name={task.recipientName}
+                            image={task.recipientImage}
+                            code={task.recipientCode}
+                            size="xs"
+                            insideButton
+                          />
+                          <span className="opacity-50">·</span>
+                          <span>by {task.senderName}</span>
+                          {task.delegatedChildCount > 0 && (
+                            <>
+                              <span className="opacity-50">·</span>
+                              <span className="inline-flex items-center gap-1 text-primary">
+                                <GitBranch className="size-3" />
+                                {task.delegatedChildCount} sub-task
+                                {task.delegatedChildCount === 1 ? "" : "s"}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:justify-end">
+                      {task.isOverdue && (
+                        <Badge variant="destructive" className="text-[10px]">
+                          Overdue {task.daysOverdue}d
+                        </Badge>
+                      )}
+                      {task.dueDate && !task.isOverdue && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground tabular-nums">
+                          <Calendar className="size-3" />
+                          {task.dueDate}
+                        </span>
+                      )}
+                      <Badge
+                        variant="outline"
+                        className={`text-[11px] font-medium ${stage.tone}`}
+                      >
+                        <span
+                          className={`mr-1.5 inline-block size-1.5 rounded-full ${stage.dot}`}
+                        />
+                        {stage.label}
+                      </Badge>
+                    </div>
+                  </div>
+                </AccordionTrigger>
+
+                <AccordionContent className="border-t border-border/60 bg-muted/10 px-4 pt-4 pb-5">
+                  <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
+                    {/* Left: Brief + Revision Alert + Employee Submission */}
+                    <div className="space-y-4">
+                      {task.status === "revision_requested" &&
+                        task.lastReturnNote && (
+                          <div className="rounded-xl border border-rose-500/40 bg-rose-500/[0.07] p-3.5">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                              <RotateCcw className="size-3.5" />
+                              <span>
+                                Returned for Revision (
+                                {task.lastReturnedByRole === "super_admin"
+                                  ? "Super Admin"
+                                  : "Supervisor"}
+                                )
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs whitespace-pre-wrap text-foreground">
+                              {task.lastReturnNote}
+                            </p>
+                          </div>
+                        )}
+
+                      <div className="rounded-xl border border-border/70 bg-background p-4">
+                        <div className="mb-2 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                          Task Brief
+                        </div>
+                        <div className="prose prose-sm max-w-none dark:prose-invert">
+                          {briefs[task.id] ?? (
+                            <p className="text-xs whitespace-pre-wrap text-foreground">
+                              {task.contentMarkdown}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {(task.completionNote ||
+                        task.completionAttachments.length > 0) && (
+                        <div className="space-y-3 rounded-xl border border-border/70 bg-background p-4">
+                          <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                            Employee Submission
+                          </div>
+                          {task.completionNote && (
+                            <p className="text-xs whitespace-pre-wrap text-foreground">
+                              {task.completionNote}
+                            </p>
+                          )}
+                          {task.completionAttachments.length > 0 && (
+                            <AttachmentGallery
+                              urls={task.completionAttachments}
+                              compact
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      {/* Employee Execution & Submission Controls */}
+                      {canEmployeeAct && (
+                        <div className="space-y-3 rounded-xl border border-primary/25 bg-background p-4">
+                          <div className="text-xs font-semibold text-foreground">
+                            {task.status === "revision_requested"
+                              ? "Update & Resubmit for Review"
+                              : "Submit Your Work"}
+                          </div>
+                          <Textarea
+                            rows={3}
+                            value={
+                              noteDrafts[task.id] ?? task.completionNote ?? ""
+                            }
+                            onChange={(e) =>
+                              setNoteDrafts((prev) => ({
+                                ...prev,
+                                [task.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Write your completion summary or revision notes..."
+                          />
+                          <FieldAttachmentsInput
+                            urls={
+                              attachmentDrafts[task.id] ??
+                              task.completionAttachments
+                            }
+                            onChange={(next) =>
+                              setAttachmentDrafts((prev) => ({
+                                ...prev,
+                                [task.id]: next,
+                              }))
+                            }
+                            namePrefix={`task-${task.id.slice(0, 6)}`}
+                          />
+                          <div className="flex flex-wrap items-center gap-2">
+                            {task.status === "pending" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isPending}
+                                onClick={() =>
+                                  handleStatusChange(task, "in_progress")
+                                }
+                              >
+                                <Play className="size-3.5" />
+                                <span>Start Working</span>
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isPending}
+                              onClick={() =>
+                                handleStatusChange(task, "completed")
+                              }
+                            >
+                              {isPending ? (
+                                <Spinner />
+                              ) : (
+                                <Send className="size-3.5" />
+                              )}
+                              <span>
+                                {task.status === "revision_requested"
+                                  ? "Resubmit for Review"
+                                  : "Submit for Review"}
+                              </span>
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right: Visual Tree Pipeline + Review & Admin Actions */}
+                    <div className="space-y-4">
+                      <TaskReviewTree task={task} />
+
+                      {/* Supervisor Review Action Box */}
+                      {canSupervisorReview && (
+                        <div className="space-y-2.5 rounded-xl border border-blue-500/35 bg-blue-500/[0.05] p-3.5">
+                          <div className="text-xs font-semibold text-foreground">
+                            Supervisor Review Decision
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Pass this task to escalate it to Super Admin for
+                            final approval, or return it to{" "}
+                            {task.recipientName} with a revision note.
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isPending}
+                              onClick={() => handleApproveReview(task)}
+                            >
+                              <Check className="size-3.5" />
+                              <span>Pass to Super Admin</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isPending}
+                              onClick={() => {
+                                setReturnTarget(task)
+                                setReturnNote("")
+                                setReturnError(null)
+                              }}
+                              className="border-rose-500/40 text-rose-700 hover:bg-rose-500/10 dark:text-rose-300"
+                            >
+                              <RotateCcw className="size-3.5" />
+                              <span>Return with Note</span>
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Super Admin Final Approval Box */}
+                      {canAdminReview && (
+                        <div className="space-y-2.5 rounded-xl border border-violet-500/35 bg-violet-500/[0.05] p-3.5">
+                          <div className="text-xs font-semibold text-foreground">
+                            Super Admin Final Approval
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Approve to finalize and close this task, or return
+                            it for revisions with a note.
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isPending}
+                              onClick={() => handleApproveReview(task)}
+                            >
+                              <ShieldCheck className="size-3.5" />
+                              <span>Final Approve</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isPending}
+                              onClick={() => {
+                                setReturnTarget(task)
+                                setReturnNote("")
+                                setReturnError(null)
+                              }}
+                              className="border-rose-500/40 text-rose-700 hover:bg-rose-500/10 dark:text-rose-300"
+                            >
+                              <RotateCcw className="size-3.5" />
+                              <span>Return with Note</span>
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Compact Secondary Management Actions */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isSupervisor &&
+                          isRecipient &&
+                          task.status !== "completed" && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => openNewTask(task)}
+                            >
+                              <GitBranch className="size-3" />
+                              <span>Delegate to Team</span>
+                            </Button>
+                          )}
+                        {canManage && (
+                          <>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => openEditTask(task)}
+                            >
+                              <Pencil className="size-3" />
+                              <span>Edit</span>
+                            </Button>
+                            {task.status !== "completed" && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={isPending}
+                                onClick={() => handleRemind(task)}
+                              >
+                                <BellRing className="size-3" />
+                                <span>Remind</span>
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={isPending}
+                              onClick={() => handleDelete(task)}
+                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <Trash2 className="size-3" />
+                              <span>Delete</span>
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </AccordionContent>
+              </AccordionItem>
+            )
+          })}
+        </Accordion>
+      )}
+
+      <BackendPagination
+        page={data.pagination.page}
+        pageSize={data.pagination.pageSize}
+        totalPages={data.pagination.totalPages}
+        isPending={isFiltering}
+        onPageChange={(p) => updateParams({ page: String(p) })}
+        onPageSizeChange={(size) =>
+          updateParams({ pageSize: String(size), page: "1" })
+        }
+      />
+
+      {/* Compose / Delegate Task Dialog */}
+      <Dialog
+        open={composeOpen}
+        onOpenChange={(open) => {
+          if (!open && !isPending) setComposeOpen(false)
+        }}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              {delegatingParent ? (
+                <GitBranch className="size-4 text-primary" />
+              ) : (
+                <Send className="size-4 text-primary" />
               )}
-            </div>
+              <span>
+                {delegatingParent
+                  ? `Delegate Sub-Task: ${delegatingParent.title}`
+                  : "Create Official Task"}
+              </span>
+            </DialogTitle>
+            <DialogDescription>
+              Assigned tasks follow the tree workflow: Employee → Supervisor
+              Review → Super Admin Approval.
+            </DialogDescription>
+          </DialogHeader>
 
-            {parentTask && (
-              <Alert className="mt-2 border-primary/35 bg-primary/[0.06]">
-                <GitBranch className="text-primary" />
-                <AlertTitle>
-                  Delegating Directive from {parentTask.senderName}
-                </AlertTitle>
-                <AlertDescription>
-                  Parent task &ldquo;{parentTask.title}&rdquo; has been loaded
-                  into the preview editor. Tailor any instructions below and
-                  choose your team recipients.
-                </AlertDescription>
+          <form onSubmit={handleDispatch} className="space-y-4">
+            {composeError && (
+              <Alert variant="destructive">
+                <AlertCircle className="size-4" />
+                <AlertDescription>{composeError}</AlertDescription>
               </Alert>
             )}
-          </CardHeader>
 
-          <CardContent className="pt-5">
-            <form onSubmit={handleDispatchSubmit} className="space-y-5">
-              <FieldGroup className="grid gap-4 md:grid-cols-12">
-                <Field className="md:col-span-6">
-                  <FieldLabel htmlFor="task-title">
-                    Official Directive Subject
-                  </FieldLabel>
-                  <Input
-                    id="task-title"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder={
-                      isAdmin
-                        ? "e.g., Monthly Field Verification & Supply Audit"
-                        : "e.g., Complete Beneficiary Follow-Up Visits"
-                    }
-                    disabled={isPending}
-                    required
-                  />
-                </Field>
+            <FieldGroup className="gap-4">
+              <Field>
+                <FieldLabel htmlFor="task-title">Task Title</FieldLabel>
+                <Input
+                  id="task-title"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Monthly Food Relief Distribution Audit"
+                  required
+                />
+              </Field>
 
-                <Field className="md:col-span-3">
-                  <FieldLabel>Priority Level</FieldLabel>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel>Priority</FieldLabel>
                   <Select
                     value={priority}
                     onValueChange={(v) => {
-                      if (
-                        v === "low" ||
-                        v === "normal" ||
-                        v === "high" ||
-                        v === "urgent"
-                      ) {
-                        setPriority(v)
-                      }
+                      if (v)
+                        setPriority(v as "low" | "normal" | "high" | "urgent")
                     }}
                   >
-                    <SelectTrigger className="w-full bg-background">
-                      <SelectValue>
-                        {getPriorityMeta(priority).label}
-                      </SelectValue>
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="low">Low Priority</SelectItem>
-                      <SelectItem value="normal">Normal Priority</SelectItem>
-                      <SelectItem value="high">High Priority</SelectItem>
-                      <SelectItem value="urgent">Urgent Action</SelectItem>
+                      <SelectItem value="low">Low</SelectItem>
+                      <SelectItem value="normal">Normal</SelectItem>
+                      <SelectItem value="high">High</SelectItem>
+                      <SelectItem value="urgent">Urgent</SelectItem>
                     </SelectContent>
                   </Select>
                 </Field>
 
-                <Field className="md:col-span-3">
-                  <FieldLabel htmlFor="task-due">
-                    Due Date (Optional)
-                  </FieldLabel>
+                <Field>
+                  <FieldLabel htmlFor="task-due">Due Date (Optional)</FieldLabel>
                   <Input
                     id="task-due"
                     type="date"
-                    min={data.todayEat}
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
-                    disabled={isPending}
                   />
                 </Field>
-              </FieldGroup>
-
-              {/* Multi-Select Recipient Directory */}
-              <div className="space-y-2.5 rounded-xl border border-border bg-muted/20 p-3.5 sm:p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                    <Users className="size-4 text-primary" />
-                    <span>
-                      {isAdmin
-                        ? "Select Recipient Supervisor(s)"
-                        : "Select Employee(s) Under Your Supervision"}
-                    </span>
-                    <Badge variant="secondary">
-                      {selectedRecipients.length} selected
-                    </Badge>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      value={recipientSearch}
-                      onChange={(e) => {
-                        setRecipientSearch(e.target.value)
-                        setRecipientPage(1)
-                      }}
-                      placeholder="Filter recipients..."
-                      className="h-7 w-40 bg-background text-xs"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={selectAllVisibleRecipients}
-                    >
-                      <CheckCheck />
-                      <span>Toggle All</span>
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 py-2 text-xs text-muted-foreground">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={recipientPage <= 1 || recipients.isFetching}
-                    onClick={() => setRecipientPage((page) => page - 1)}
-                  >
-                    Previous recipients
-                  </Button>
-                  <span>
-                    Page {recipientPage}
-                    {recipients.isFetching ? " · Loading…" : ""}
-                  </span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={
-                      !recipients.data?.pagination.hasMore ||
-                      recipients.isFetching
-                    }
-                    onClick={() => setRecipientPage((page) => page + 1)}
-                  >
-                    Next recipients
-                  </Button>
-                  {recipients.error && (
-                    <button
-                      type="button"
-                      className="text-destructive underline"
-                      onClick={() => void recipients.refetch()}
-                    >
-                      Unable to load recipients. Try again
-                    </button>
-                  )}
-                </div>
-                {filteredRecipients.length === 0 ? (
-                  <p className="py-3 text-center text-xs text-muted-foreground">
-                    {isAdmin
-                      ? "No active supervisors found."
-                      : "No employees are currently assigned under your supervision."}
-                  </p>
-                ) : (
-                  <div className="grid max-h-64 gap-2.5 overflow-y-auto pt-1 sm:grid-cols-2 lg:grid-cols-3">
-                    {filteredRecipients.map((recip) => {
-                      const checked = selectedRecipients.includes(
-                        recip.profileId
-                      )
-                      const recipSms = toSmsHref(recip.phone)
-                      return (
-                        <div
-                          key={recip.profileId}
-                          className={cn(
-                            "flex flex-col justify-between gap-2 rounded-lg border p-2.5 transition-all",
-                            checked
-                              ? "border-primary bg-primary/[0.08] ring-1 ring-primary/30"
-                              : "border-border bg-background hover:bg-muted/35"
-                          )}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => toggleRecipient(recip.profileId)}
-                            aria-pressed={checked}
-                            className="flex w-full items-center justify-between gap-2 text-left"
-                          >
-                            <EmployeeIdentity
-                              name={recip.name}
-                              image={recip.image}
-                              code={recip.employeeCode}
-                              subtitle={`${recip.jobTitle} · ${recip.departmentCode}`}
-                              size="xs"
-                              className="min-w-0 flex-1"
-                            />
-                            <span
-                              className={cn(
-                                "flex size-4 shrink-0 items-center justify-center rounded border text-[10px]",
-                                checked
-                                  ? "border-primary bg-primary text-primary-foreground"
-                                  : "border-muted-foreground/40 bg-background"
-                              )}
-                            >
-                              {checked && <CheckCircle2 className="size-3" />}
-                            </span>
-                          </button>
-
-                          <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground">
-                            <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                              <Mail className="size-3 shrink-0 text-primary" />
-                              <span className="truncate">{recip.email}</span>
-                            </span>
-                            {recipSms && recip.phone ? (
-                              <a
-                                href={recipSms}
-                                title={`Message ${recip.name} via SMS / iMessage (${recip.phone})`}
-                                className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary hover:bg-primary/15 hover:underline"
-                              >
-                                <MessageSquare className="size-3 shrink-0" />
-                                <span>{recip.phone}</span>
-                              </a>
-                            ) : (
-                              <span className="text-[10px] opacity-75">
-                                No phone
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
               </div>
 
-              {/* Visual Rich Preview Editor */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <FieldLabel>Official Task Brief (Visual Editor)</FieldLabel>
-                  <span className="text-[11px] text-muted-foreground">
-                    Formatted live · stored cleanly as official document
-                  </span>
+              <Field>
+                <FieldLabel>
+                  Recipients ({selectedRecipients.length} selected)
+                </FieldLabel>
+                <Input
+                  value={recipientSearch}
+                  onChange={(e) => {
+                    setRecipientSearch(e.target.value)
+                    setRecipientPage(1)
+                  }}
+                  placeholder="Filter recipients by name or code..."
+                  className="mb-2"
+                />
+                <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
+                  {recipients.map((rec) => {
+                    const checked = selectedRecipients.includes(rec.profileId)
+                    return (
+                      <label
+                        key={rec.profileId}
+                        className={`flex cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors ${
+                          checked ? "bg-primary/10" : "hover:bg-muted/50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setSelectedRecipients((prev) =>
+                                prev.includes(rec.profileId)
+                                  ? prev.filter((id) => id !== rec.profileId)
+                                  : [...prev, rec.profileId]
+                              )
+                            }
+                            className="accent-primary"
+                          />
+                          <span className="font-medium">{rec.name}</span>
+                          <span className="text-muted-foreground">
+                            ({rec.employeeCode})
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-muted-foreground">
+                          {rec.departmentCode}
+                        </span>
+                      </label>
+                    )
+                  })}
+                  {hasMoreRecipients && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="w-full"
+                      disabled={loadingRecipients}
+                      onClick={() => setRecipientPage((p) => p + 1)}
+                    >
+                      {loadingRecipients ? "Loading..." : "Next page"}
+                    </Button>
+                  )}
                 </div>
+              </Field>
+
+              <Field>
+                <FieldLabel>Task Instructions</FieldLabel>
                 <OfficialTaskEditor
                   syncKey={editorSyncKey}
                   initialMarkdown={editorSeedMarkdown}
                   onMarkdownChange={setContentMarkdown}
-                  disabled={isPending}
                 />
-              </div>
+              </Field>
+            </FieldGroup>
 
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button type="submit" disabled={isPending}>
-                  {isPending ? <Spinner /> : <Send />}
-                  <span>
-                    {isPending
-                      ? "Sending Official Task..."
-                      : isAdmin
-                        ? "Dispatch Task to Supervisor(s)"
-                        : "Send Task to Employee(s)"}
-                  </span>
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-      )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isPending}
+                onClick={() => setComposeOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={isPending || selectedRecipients.length === 0}
+              >
+                {isPending ? <Spinner /> : <Send className="size-3.5" />}
+                <span>{isPending ? "Dispatching..." : "Dispatch Task"}</span>
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
-      {/* Task Inbox / Dispatched List / Organization Cascade */}
-      {section !== "compose" && (
-        <Card className="w-full shadow-xs">
-          <CardHeader className="gap-3">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <CardTitle className="text-base">
-                  {section === "all"
-                    ? "All Organization Directives & Delegations"
-                    : section === "sent"
-                      ? isAdmin
-                        ? "Dispatched Directives to Supervisors"
-                        : "Tasks Sent to Your Employees"
-                      : isSupervisor
-                        ? "Incoming Directives from Admin"
-                        : "Assigned Official Tasks"}
-                </CardTitle>
-                <CardDescription>
-                  Newest tasks appear first. Click any row to read the full
-                  formatted brief and update progress.
-                </CardDescription>
-              </div>
-              {canSend && (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    clearComposer()
-                    setSection("compose")
-                  }}
-                >
-                  <PenSquare />
-                  <span>
-                    {isAdmin ? "New Supervisor Task" : "New Employee Task"}
-                  </span>
-                </Button>
+      {/* Return for Revision Dialog */}
+      <Dialog
+        open={Boolean(returnTarget)}
+        onOpenChange={(open) => {
+          if (!open && !isPending) setReturnTarget(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <RotateCcw className="size-4 text-rose-600 dark:text-rose-400" />
+              <span>Return Task for Revision</span>
+            </DialogTitle>
+            <DialogDescription>
+              Return &ldquo;{returnTarget?.title}&rdquo; to{" "}
+              {returnTarget?.recipientName} with clear feedback so they can fix
+              and resubmit it.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleReturnSubmit}>
+            <FieldGroup className="gap-4">
+              {returnError && (
+                <Alert variant="destructive">
+                  <AlertCircle className="size-4" />
+                  <AlertDescription>{returnError}</AlertDescription>
+                </Alert>
               )}
-            </div>
-
-            {/* Filter Toolbar */}
-            <div className="grid gap-2.5 rounded-xl border border-border bg-muted/25 p-3 sm:grid-cols-3">
-              <InputGroup className="w-full bg-background">
-                <InputGroupAddon align="inline-start">
-                  <Search />
-                </InputGroupAddon>
-                <InputGroupInput
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search title, staff name, content..."
+              <Field>
+                <FieldLabel htmlFor="return-revision-note">
+                  Revision Note (Required)
+                </FieldLabel>
+                <Textarea
+                  id="return-revision-note"
+                  rows={4}
+                  value={returnNote}
+                  onChange={(e) => setReturnNote(e.target.value)}
+                  placeholder="Explain what needs to be fixed or added before approval..."
+                  required
                 />
-              </InputGroup>
-
-              <Select
-                value={statusFilter}
-                onValueChange={(v) => v && setStatusFilter(v)}
-              >
-                <SelectTrigger className="w-full bg-background">
-                  <SelectValue>
-                    {statusFilter === "all"
-                      ? "All Statuses"
-                      : statusFilter === "overdue"
-                        ? "Overdue Only"
-                        : statusFilter === "due_today"
-                          ? "Due Today"
-                          : getStatusMeta(statusFilter).label}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Statuses</SelectItem>
-                  <SelectItem value="overdue">Overdue Only</SelectItem>
-                  <SelectItem value="due_today">Due Today</SelectItem>
-                  <SelectItem value="pending">Pending</SelectItem>
-                  <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="delegated">Delegated</SelectItem>
-                  <SelectItem value="completed">Completed</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <Select
-                value={priorityFilter}
-                onValueChange={(v) => v && setPriorityFilter(v)}
-              >
-                <SelectTrigger className="w-full bg-background">
-                  <SelectValue>
-                    {priorityFilter === "all"
-                      ? "All Priorities"
-                      : getPriorityMeta(priorityFilter).label}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Priorities</SelectItem>
-                  <SelectItem value="urgent">Urgent</SelectItem>
-                  <SelectItem value="high">High</SelectItem>
-                  <SelectItem value="normal">Normal</SelectItem>
-                  <SelectItem value="low">Low</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            {hasFilters && (
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>
-                  Showing{" "}
-                  <strong className="text-foreground">{baseList.length}</strong>{" "}
-                  of {data.pagination.totalCount} matching task(s)
-                </span>
+              </Field>
+              <DialogFooter>
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    setSearch("")
-                    setStatusFilter("all")
-                    setPriorityFilter("all")
-                  }}
+                  variant="outline"
+                  disabled={isPending}
+                  onClick={() => setReturnTarget(null)}
                 >
-                  <RotateCcw />
-                  <span>Clear Filters</span>
+                  Cancel
                 </Button>
-              </div>
-            )}
-          </CardHeader>
-
-          <CardContent className="space-y-4">
-            {taskPag.pagedItems.length === 0 ? (
-              <Empty className="border border-border py-10">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <ClipboardList />
-                  </EmptyMedia>
-                  <EmptyTitle>No Tasks Found</EmptyTitle>
-                  <EmptyDescription>
-                    {hasFilters
-                      ? "Try clearing your status, priority, or text filters."
-                      : section === "sent"
-                        ? "You have not dispatched any official tasks yet."
-                        : "No tasks are currently assigned here."}
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <>
-                <Accordion
-                  multiple
-                  className="overflow-hidden rounded-xl border border-border bg-card"
+                <Button
+                  type="submit"
+                  variant="destructive"
+                  disabled={isPending || returnNote.trim().length < 5}
                 >
-                  {taskPag.pagedItems.map((task) => {
-                    const stMeta = getStatusMeta(task.status)
-                    const isRecipient =
-                      !isAdmin &&
-                      data.viewerProfileId === task.recipientProfileId
-                    const isSender =
-                      data.viewerProfileId === task.senderProfileId
-                    const isRowBusy = busyTaskId === task.id
+                  {isPending ? <Spinner /> : <RotateCcw className="size-3.5" />}
+                  <span>
+                    {isPending ? "Returning..." : "Return to Employee"}
+                  </span>
+                </Button>
+              </DialogFooter>
+            </FieldGroup>
+          </form>
+        </DialogContent>
+      </Dialog>
 
-                    return (
-                      <AccordionItem
-                        key={task.id}
-                        value={task.id}
-                        className={
-                          task.isOverdue
-                            ? "border-l-4 border-l-rose-500"
-                            : stMeta.borderLeft
-                        }
-                      >
-                        <AccordionTrigger className="items-center gap-3 px-3 py-3.5 hover:bg-muted/30 hover:no-underline sm:px-4">
-                          {rowHeaders[task.id]}
-                        </AccordionTrigger>
-
-                        {/* Always-visible Contact Bar (Email + 1-tap SMS Link outside the Accordion button) */}
-                        <div className="flex flex-col gap-1.5 border-t border-border/50 bg-muted/15 px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4">
-                          <CompactPersonContact
-                            prefix="From"
-                            name={task.senderName}
-                            email={task.senderEmail}
-                            phone={task.senderPhone}
-                          />
-                          <CompactPersonContact
-                            prefix="To"
-                            name={task.recipientName}
-                            email={task.recipientEmail}
-                            phone={task.recipientPhone}
-                          />
-                        </div>
-
-                        <AccordionContent className="pt-0 pb-4">
-                          <div className="space-y-4 border-t border-border/70 pt-4">
-                            {/* Official Memo Document Preview */}
-                            <div className="rounded-xl border border-border bg-background p-4 sm:p-5">
-                              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2 text-[11px] text-muted-foreground">
-                                <span className="font-semibold tracking-wider text-primary uppercase">
-                                  Dar Charity Foundation · Official Task Brief
-                                </span>
-                                <span>
-                                  Issued {formatEatDateTime(task.createdAt)}
-                                </span>
-                              </div>
-                              {briefs[task.id]}
-                            </div>
-
-                            {task.delegatedChildrenMayBeTruncated && (
-                              <TaskChildren
-                                taskId={task.id}
-                                userId={data.viewerProfileId}
-                                count={task.delegatedChildCount}
-                              />
-                            )}
-                            {/* Delegated Team Cascade Children (if Supervisor forwarded to Employees) */}
-                            {task.delegatedChildren.length > 0 && (
-                              <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-3.5">
-                                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                                  <GitBranch className="size-3.5 text-primary" />
-                                  <span>
-                                    Delegated to Team Employees (
-                                    {
-                                      task.delegatedChildren.filter(
-                                        (c) => c.status === "completed"
-                                      ).length
-                                    }
-                                    /{task.delegatedChildren.length} Completed)
-                                  </span>
-                                </div>
-                                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                                  {task.delegatedChildren.map((child) => {
-                                    const cMeta = getStatusMeta(child.status)
-                                    const childSms = toSmsHref(
-                                      child.recipientPhone
-                                    )
-                                    return (
-                                      <div
-                                        key={child.id}
-                                        className="flex flex-col gap-2 rounded-lg border border-border bg-background p-2.5 text-xs"
-                                      >
-                                        <div className="flex items-center justify-between gap-2">
-                                          <EmployeeIdentity
-                                            name={child.recipientName}
-                                            image={child.recipientImage}
-                                            code={child.recipientCode}
-                                            href={
-                                              isAdmin || isSupervisor
-                                                ? `/employees/${child.recipientProfileId}`
-                                                : undefined
-                                            }
-                                            size="xs"
-                                            className="min-w-0 flex-1"
-                                          />
-                                          <Badge
-                                            variant="outline"
-                                            className={cn(
-                                              "shrink-0 text-[10px]",
-                                              cMeta.badgeClass
-                                            )}
-                                          >
-                                            {cMeta.label}
-                                          </Badge>
-                                        </div>
-                                        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground">
-                                          <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                                            <Mail className="size-3 shrink-0 text-primary" />
-                                            <span className="truncate">
-                                              {child.recipientEmail}
-                                            </span>
-                                          </span>
-                                          {childSms && child.recipientPhone ? (
-                                            <a
-                                              href={childSms}
-                                              title={`Message ${child.recipientName} via SMS / iMessage (${child.recipientPhone})`}
-                                              className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary no-underline! hover:bg-primary/15 hover:underline!"
-                                            >
-                                              <MessageSquare className="size-3 shrink-0" />
-                                              <span>
-                                                {child.recipientPhone}
-                                              </span>
-                                            </a>
-                                          ) : null}
-                                        </div>
-                                      </div>
-                                    )
-                                  })}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Existing Completion Note */}
-                            {task.completionNote && (
-                              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-3 text-xs">
-                                <div className="font-semibold text-emerald-700 dark:text-emerald-300">
-                                  Progress / Completion Note
-                                </div>
-                                <p className="mt-1 whitespace-pre-wrap text-foreground">
-                                  {task.completionNote}
-                                </p>
-                              </div>
-                            )}
-
-                            {task.completionAttachments.length > 0 && (
-                              <AttachmentGallery
-                                urls={task.completionAttachments}
-                                title="Task Proof Photos"
-                                compact
-                              />
-                            )}
-
-                            {/* Actions Bar */}
-                            <div className="flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-3">
-                              {isRecipient ? (
-                                <div className="grid gap-3 md:grid-cols-2">
-                                  <div className="space-y-2">
-                                    <FieldLabel className="text-xs">
-                                      Progress / Completion Note (Optional)
-                                    </FieldLabel>
-                                    <Textarea
-                                      rows={3}
-                                      value={
-                                        noteDrafts[task.id] ??
-                                        task.completionNote ??
-                                        ""
-                                      }
-                                      onChange={(e) =>
-                                        setNoteDrafts((prev) => ({
-                                          ...prev,
-                                          [task.id]: e.target.value,
-                                        }))
-                                      }
-                                      placeholder="Share summary of actions taken or blockers..."
-                                      className="bg-background text-xs"
-                                    />
-                                  </div>
-                                  <FieldAttachmentsInput
-                                    urls={
-                                      attachmentDrafts[task.id] ??
-                                      task.completionAttachments
-                                    }
-                                    onChange={(nextUrls) =>
-                                      setAttachmentDrafts((prev) => ({
-                                        ...prev,
-                                        [task.id]: nextUrls,
-                                      }))
-                                    }
-                                    maxFiles={3}
-                                    disabled={isPending && isRowBusy}
-                                    label="Completion Proof Photos (Optional)"
-                                    hint="Attach up to 3 photos proving task completion."
-                                    namePrefix="task-proof"
-                                  />
-                                </div>
-                              ) : (
-                                <div className="text-xs text-muted-foreground">
-                                  {task.completedAt
-                                    ? `Completed ${formatEatDateTime(task.completedAt)}`
-                                    : `Current state: ${stMeta.label}`}
-                                </div>
-                              )}
-
-                              <div className="flex flex-wrap items-center justify-end gap-2">
-                                {(isSender || isAdmin) &&
-                                  task.status !== "completed" && (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      disabled={isPending && isRowBusy}
-                                      onClick={() =>
-                                        handleSendReminder(task.id)
-                                      }
-                                    >
-                                      {isRowBusy ? <Spinner /> : <BellRing />}
-                                      <span>Send Nudge</span>
-                                    </Button>
-                                  )}
-                                {isSupervisor &&
-                                  isRecipient &&
-                                  task.senderRole === "super_admin" && (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="default"
-                                      onClick={() => startDelegatingTask(task)}
-                                    >
-                                      <Forward />
-                                      <span>Delegate to My Team</span>
-                                    </Button>
-                                  )}
-
-                                {isRecipient &&
-                                  task.status !== "in_progress" &&
-                                  task.status !== "completed" && (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      disabled={isPending && isRowBusy}
-                                      onClick={() =>
-                                        handleStatusChange(
-                                          task.id,
-                                          "in_progress"
-                                        )
-                                      }
-                                    >
-                                      {isRowBusy && <Spinner />}
-                                      <Clock />
-                                      <span>Mark In Progress</span>
-                                    </Button>
-                                  )}
-
-                                {isRecipient && task.status !== "completed" && (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant={
-                                      isSupervisor ? "outline" : "default"
-                                    }
-                                    disabled={isPending && isRowBusy}
-                                    onClick={() =>
-                                      handleStatusChange(task.id, "completed")
-                                    }
-                                  >
-                                    {isRowBusy && <Spinner />}
-                                    <CheckCircle2 />
-                                    <span>Mark Completed</span>
-                                  </Button>
-                                )}
-
-                                {(isSender || isAdmin) && (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={isPending && isRowBusy}
-                                    onClick={() => handleDeleteTask(task.id)}
-                                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                                  >
-                                    {isRowBusy ? <Spinner /> : <Trash2 />}
-                                    <span>Recall</span>
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        </AccordionContent>
-                      </AccordionItem>
-                    )
-                  })}
-                </Accordion>
-
-                <BackendPagination
-                  page={taskPag.page}
-                  pageSize={taskPag.pageSize}
-                  totalPages={taskPag.totalPages}
-                  isPending={isPending}
-                  onPageChange={taskPag.setPage}
-                  onPageSizeChange={taskPag.setPageSize}
+      {/* Edit Task Dialog */}
+      <Dialog
+        open={Boolean(editingTask)}
+        onOpenChange={(open) => {
+          if (!open && !isPending) setEditingTask(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Edit Task</DialogTitle>
+            <DialogDescription>
+              Update task details or instructions.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveEdit}>
+            <FieldGroup className="gap-4">
+              {editError && (
+                <Alert variant="destructive">
+                  <AlertCircle className="size-4" />
+                  <AlertDescription>{editError}</AlertDescription>
+                </Alert>
+              )}
+              <Field>
+                <FieldLabel htmlFor="edit-task-title">Title</FieldLabel>
+                <Input
+                  id="edit-task-title"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  required
                 />
-              </>
-            )}
-          </CardContent>
-        </Card>
-      )}
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel>Priority</FieldLabel>
+                  <Select
+                    value={editPriority}
+                    onValueChange={(v) => {
+                      if (v)
+                        setEditPriority(
+                          v as "low" | "normal" | "high" | "urgent"
+                        )
+                    }}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="low">Low</SelectItem>
+                      <SelectItem value="normal">Normal</SelectItem>
+                      <SelectItem value="high">High</SelectItem>
+                      <SelectItem value="urgent">Urgent</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="edit-task-due">Due Date</FieldLabel>
+                  <Input
+                    id="edit-task-due"
+                    type="date"
+                    value={editDueDate}
+                    onChange={(e) => setEditDueDate(e.target.value)}
+                  />
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel htmlFor="edit-task-content">
+                  Instructions
+                </FieldLabel>
+                <Textarea
+                  id="edit-task-content"
+                  rows={5}
+                  value={editContent}
+                  onChange={(e) => setEditContent(e.target.value)}
+                  required
+                />
+              </Field>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isPending}
+                  onClick={() => setEditingTask(null)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={isPending}>
+                  {isPending ? <Spinner /> : <Pencil className="size-3.5" />}
+                  <span>{isPending ? "Saving..." : "Save Changes"}</span>
+                </Button>
+              </DialogFooter>
+            </FieldGroup>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

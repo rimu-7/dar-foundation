@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { isSafeHttpsUrl } from "@/lib/validation"
 
 export interface DailyReportLocalDraft {
   plannedActivities?: string
@@ -105,9 +106,15 @@ export function writeLocalReportDraft(
     const current: Partial<DailyReportLocalDraft> = currentRaw
       ? (JSON.parse(currentRaw) as Partial<DailyReportLocalDraft>)
       : {}
+    const sanitizedPatch = patch.attachmentUrls
+      ? {
+          ...patch,
+          attachmentUrls: patch.attachmentUrls.filter(isSafeHttpsUrl).slice(0, 3),
+        }
+      : patch
     const next: DailyReportLocalDraft = {
       ...current,
-      ...patch,
+      ...sanitizedPatch,
       updatedAt: new Date().toISOString(),
     }
     window.localStorage.setItem(key, JSON.stringify(next))

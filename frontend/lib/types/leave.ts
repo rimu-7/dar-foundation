@@ -20,6 +20,9 @@ export interface LeaveRequestItem {
   reviewerNote: string | null
   reviewedAt: string | null
   createdAt: string
+  updatedAt?: string
+  isEdited?: boolean
+  canEdit?: boolean
 }
 
 export interface LeavePagePayload {

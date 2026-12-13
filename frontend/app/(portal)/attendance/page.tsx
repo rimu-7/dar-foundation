@@ -22,7 +22,9 @@ export default async function Page({ searchParams }: PageProps) {
   return (
     <AttendanceView
       role={session.user.role}
+      viewerId={session.user.id}
       hasAdminAccess={hasAdminAccess(session.user, session.profile)}
+      isOwnerSuperAdmin={session.user.role === "super_admin"}
       shiftLabel={shiftLabel(session)}
       rowHeaders={attendanceReadouts(data, session.user.role)}
       data={data}

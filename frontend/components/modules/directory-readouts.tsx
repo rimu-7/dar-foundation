@@ -121,6 +121,14 @@ export function attendanceReadouts(data: AttendanceData, role: AppRole) {
             Undone ({row.checkoutUndoCount}×)
           </Badge>
         )}
+        {row.isAdminAdjusted && (
+          <Badge
+            variant="outline"
+            className="border-primary/40 bg-primary/10 text-primary"
+          >
+            Admin Adjusted
+          </Badge>
+        )}
         {!!row.lateMinutes && (
           <Badge variant="outline">+{row.lateMinutes}m late</Badge>
         )}
@@ -248,6 +256,7 @@ export function taskReadouts(data: TasksPagePayload) {
           )}
           <Status value={task.priority} />
           <Status value={task.status} />
+          {task.isEdited && <Badge variant="secondary">Edited</Badge>}
         </div>
       </div>,
     ])
@@ -287,6 +296,7 @@ export function leaveReadouts(data: LeavePagePayload) {
           {req.startDate} → {req.endDate} ({req.totalDays}d)
         </Badge>
         <Status value={req.status} />
+        {req.isEdited && <Badge variant="secondary">Edited</Badge>}
       </Row>,
     ])
   )

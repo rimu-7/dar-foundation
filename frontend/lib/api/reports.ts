@@ -1,4 +1,5 @@
 import type { ActionResult } from "@/lib/types/action-result"
+import { safeHttpsUrl } from "@/lib/validation"
 import { z } from "zod"
 import { mutate } from "./mutate"
 
@@ -25,7 +26,7 @@ const eveningReportSchema = z.object({
     .min(2, "Please enter pending activities (or 'None')")
     .max(2000),
   challengesAndComments: z.string().trim().max(2000).optional().default(""),
-  attachmentUrls: z.array(z.string().url()).max(3).optional().default([]),
+  attachmentUrls: z.array(safeHttpsUrl).max(3).optional().default([]),
 })
 
 export async function submitMorningReport(

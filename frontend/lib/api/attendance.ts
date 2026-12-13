@@ -56,6 +56,8 @@ export async function checkOut(
     areaName: string | null
     isEarlyCheckout?: boolean
     earlyCheckoutMinutes?: number
+    isLateCheckout?: boolean
+    lateCheckoutMinutes?: number
     checkoutUndoCount?: number
     canUndoCheckOut?: boolean
   }>
@@ -72,6 +74,8 @@ export async function checkOut(
     areaName: string | null
     isEarlyCheckout?: boolean
     earlyCheckoutMinutes?: number
+    isLateCheckout?: boolean
+    lateCheckoutMinutes?: number
     checkoutUndoCount?: number
     canUndoCheckOut?: boolean
   }>("/attendance/check-out", "POST", input)
@@ -97,6 +101,76 @@ export async function undoCheckOut(
   return mutate<{ undoCount: number; remainingUndos: number }>(
     "/attendance/undo-check-out",
     "POST",
+    parsed.data
+  )
+}
+
+export async function editTodayAttendanceNote(input: {
+  notes: string
+}): Promise<ActionResult<{ notes: string | null }>> {
+  const trimmed = input.notes.trim()
+  if (trimmed.length > 500) {
+    return { success: false, error: "Note must be 500 characters or less." }
+  }
+  return mutate<{ notes: string | null }>("/attendance/today/note", "PATCH", {
+    notes: trimmed,
+  })
+}
+
+export async function adminReopenAttendance(
+  recordId: string,
+  input: { reason: string }
+): Promise<ActionResult> {
+  const parsed = undoCheckOutSchema.safeParse(input)
+  if (!parsed.success)
+    return {
+      success: false,
+      error:
+        parsed.error.issues[0]?.message ??
+        "Please provide a brief reason (min 5 characters).",
+    }
+  return mutate(
+    `/attendance/${encodeURIComponent(recordId)}/admin-reopen`,
+    "POST",
+    parsed.data
+  )
+}
+
+const adminAdjustSchema = z.object({
+  checkInTime: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Check-in time must be HH:mm.")
+    .optional(),
+  checkOutTime: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Check-out time must be HH:mm.")
+    .nullable()
+    .optional(),
+  checkInManualLocation: z.string().trim().max(255).nullable().optional(),
+  checkOutManualLocation: z.string().trim().max(255).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Please provide a brief admin reason (min 5 characters).")
+    .max(300),
+})
+
+export async function adminAdjustAttendance(
+  recordId: string,
+  input: z.infer<typeof adminAdjustSchema>
+): Promise<ActionResult> {
+  const parsed = adminAdjustSchema.safeParse(input)
+  if (!parsed.success)
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? "Please check the form values.",
+    }
+  return mutate(
+    `/attendance/${encodeURIComponent(recordId)}/admin-adjust`,
+    "PATCH",
     parsed.data
   )
 }

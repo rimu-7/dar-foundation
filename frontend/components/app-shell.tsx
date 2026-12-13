@@ -87,6 +87,10 @@ import { useTheme } from "next-themes"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import * as React from "react"
+import {
+  useLiveNotifications,
+  useLiveRouteSync,
+} from "@/hooks/use-live-notifications"
 import { NotificationsMenu } from "./notifications-menu"
 
 interface NavItem {
@@ -332,11 +336,13 @@ function SidebarNavModules({
   items,
   pathname,
   activeNavPendingHref,
+  badgeCounts,
   onNavigate,
 }: {
   items: NavItem[]
   pathname: string
   activeNavPendingHref: string | null
+  badgeCounts: Record<string, number>
   onNavigate: (href: string) => void
 }) {
   const { isMobile, setOpenMobile } = useSidebar()
@@ -347,6 +353,7 @@ function SidebarNavModules({
         const isActive =
           pathname === item.href ||
           (item.href !== "/dashboard" && pathname.startsWith(item.href))
+        const count = badgeCounts[item.href] ?? 0
         return (
           <SidebarMenuItem key={item.href}>
             <SidebarMenuButton
@@ -360,10 +367,15 @@ function SidebarNavModules({
                   }}
                 />
               }
-              tooltip={item.label}
+              tooltip={count > 0 ? `${item.label} (${count} unread)` : item.label}
             >
               {activeNavPendingHref === item.href ? <Spinner /> : <Icon />}
-              <span>{item.label}</span>
+              <span className="flex-1 truncate">{item.label}</span>
+              {count > 0 && (
+                <span className="ml-auto inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground tabular-nums">
+                  {count > 99 ? "99+" : count}
+                </span>
+              )}
             </SidebarMenuButton>
           </SidebarMenuItem>
         )
@@ -439,6 +451,18 @@ export function AppShell({
     return () => clearInterval(timer)
   }, [])
 
+  useLiveRouteSync(user.id, pathname)
+  const { unreadCount: liveUnreadCount, byType: liveUnreadByType, isLive } =
+    useLiveNotifications(user.id)
+  const sidebarBadgeCounts: Record<string, number> = {
+    "/tasks": liveUnreadByType.task ?? 0,
+    "/leave": liveUnreadByType.leave ?? 0,
+    "/reports/daily": liveUnreadByType.report ?? 0,
+    "/grading": liveUnreadByType.grade ?? 0,
+    "/attendance": liveUnreadByType.attendance ?? 0,
+    "/employees": liveUnreadByType.password_reset ?? 0,
+  }
+
   const visibleNavItems = NAV_ITEMS.filter(
     (item) =>
       item.roles.includes(user.role) ||
@@ -481,14 +505,31 @@ export function AppShell({
 
         <SidebarContent className="gap-0.5 md:gap-2">
           <SidebarGroup className="py-1 md:p-2">
-            <SidebarGroupLabel className="h-7 md:h-8">
-              Portal Modules
+            <SidebarGroupLabel className="flex h-7 items-center justify-between md:h-8">
+              <span>Portal Modules</span>
+              {liveUnreadCount > 0 ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary tabular-nums">
+                  {isLive && (
+                    <span className="size-1.5 rounded-full bg-emerald-500" />
+                  )}
+                  {liveUnreadCount > 99 ? "99+" : liveUnreadCount} new
+                </span>
+              ) : isLive ? (
+                <span
+                  title="Real-time updates active"
+                  className="inline-flex items-center gap-1 text-[10px] font-normal text-muted-foreground"
+                >
+                  <span className="size-1.5 rounded-full bg-emerald-500" />
+                  Live
+                </span>
+              ) : null}
             </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarNavModules
                 items={visibleNavItems}
                 pathname={pathname}
                 activeNavPendingHref={activeNavPendingHref}
+                badgeCounts={sidebarBadgeCounts}
                 onNavigate={(href) => {
                   if (href !== pathname) {
                     setNavPendingHref(href)

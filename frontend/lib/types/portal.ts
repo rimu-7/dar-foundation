@@ -151,7 +151,9 @@ export interface EmployeesViewProps {
 
 export interface AttendanceViewProps {
   role: AppRole
+  viewerId?: string
   hasAdminAccess?: boolean
+  isOwnerSuperAdmin?: boolean
   shiftLabel: string
   data: {
     todayEat: string
@@ -201,6 +203,7 @@ export interface AttendanceViewProps {
       earlyCheckoutMinutes?: number
       checkoutUndoCount?: number
       canUndoCheckOut?: boolean
+      notes?: string | null
       checkoutEvents?: AttendanceCheckoutEvent[]
     } | null
     mapSummary: { limit: number; count: number; mayBeTruncated: boolean }
@@ -313,6 +316,8 @@ export interface ReportEntry {
   pendingActivities: string | null
   challengesAndComments: string | null
   eveningSubmittedAt: string | null
+  updatedAt?: string | null
+  isEdited?: boolean
   attachmentUrls: string[]
   totalScore: number | null
   letterGrade: string | null

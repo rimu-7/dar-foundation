@@ -1666,6 +1666,9 @@ export function DailyReportsView({
                           ) : null}
 
                           <ReportStatusBadge status={entry.status} />
+                          {entry.isEdited && (
+                            <Badge variant="secondary">Edited</Badge>
+                          )}
 
                           {entry.totalScore !== null ? (
                             <Badge
