@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { getRedis } from "./redis.js"
+import { publishDomainInvalidation } from "./realtime.js"
 
 export type CacheTag =
   | "employees"
@@ -91,6 +92,10 @@ export async function invalidateCacheTags(...tags: CacheTag[]): Promise<void> {
       throw new Error("Cache invalidation unavailable")
   } catch (error) {
     console.error("[cache] invalidateCacheTags failed:", error)
+  } finally {
+    if (uniqueTags.length > 0) {
+      publishDomainInvalidation(uniqueTags)
+    }
   }
 }
 

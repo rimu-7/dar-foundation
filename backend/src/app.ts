@@ -65,7 +65,10 @@ app.use("*", (c, next) =>
       : 256 * 1024,
   })(c, next)
 )
-app.use("*", compress())
+app.use("*", (c, next) => {
+  if (c.req.path === "/api/v1/notifications/stream") return next()
+  return compress()(c, next)
+})
 app.use("*", async (c, next) => {
   await runWithCacheTelemetry(async () => {
     await next()
@@ -168,26 +171,30 @@ app.use("/api/auth/*", async (c, next) => {
  * Infrastructure health endpoint verifying Alpine Postgres + Alpine Redis connectivity.
  */
 app.get("/health", async (c) => {
-  let dbHealthy = false
-  let redisHealthy = false
-
-  try {
-    await db.execute(sql`SELECT 1`)
-    await db.execute(sql`SELECT 1 FROM background_jobs LIMIT 0`)
-    await db.execute(sql`SELECT 1 FROM location_points LIMIT 0`)
-    await db.execute(sql`SELECT 1 FROM transaction_outbox LIMIT 0`)
-    await db.execute(sql`SELECT 1 FROM uploaded_assets LIMIT 0`)
-    dbHealthy = true
-  } catch (error) {
-    console.error("[health] Postgres check failed:", error)
-  }
-
-  try {
-    const pong = await getRedis().ping()
-    redisHealthy = pong === "PONG"
-  } catch (error) {
-    console.error("[health] Redis check failed:", error)
-  }
+  const [dbHealthy, redisHealthy] = await Promise.all([
+    db
+      .execute(
+        sql`SELECT 1 FROM (
+          SELECT 1 AS ok
+          UNION ALL SELECT 1 FROM background_jobs WHERE false
+          UNION ALL SELECT 1 FROM location_points WHERE false
+          UNION ALL SELECT 1 FROM transaction_outbox WHERE false
+          UNION ALL SELECT 1 FROM uploaded_assets WHERE false
+        ) health_check LIMIT 1`
+      )
+      .then(() => true)
+      .catch((error) => {
+        console.error("[health] Postgres check failed:", error)
+        return false
+      }),
+    getRedis()
+      .ping()
+      .then((pong) => pong === "PONG")
+      .catch((error) => {
+        console.error("[health] Redis check failed:", error)
+        return false
+      }),
+  ])
 
   const healthy = dbHealthy && redisHealthy
   c.header("Cache-Control", "no-store")
@@ -197,22 +204,27 @@ app.get("/health", async (c) => {
 /**
  * Better Auth mounted directly on Hono for email/password sign-in, session management, and RBAC.
  * Native API clients (Bruno, curl, Postman) often omit Origin/Referer even when sending cookies;
- * allow them cleanly while keeping strict Origin/Fetch-Metadata CSRF checks for browsers.
+ * allow them cleanly in non-production or when sending an explicit non-simple header,
+ * while keeping strict Origin/Fetch-Metadata CSRF checks for browsers.
  */
 app.get("/api/auth/get-session", attachSession, async (c) => {
   c.header("Cache-Control", "private, no-store")
   const current = c.get("sessionContext")
   if (!current) return c.json(null)
-  const response = await auth.handler(c.req.raw)
-  if (!response.ok) return browserAuthResponse(c.req.raw, response)
-  const value = await response.json()
   return browserAuthResponse(
     c.req.raw,
     new Response(
-      JSON.stringify(
-        value ? { ...value, user: { ...value.user, ...current.user } } : null
-      ),
-      { status: response.status, headers: response.headers }
+      JSON.stringify({
+        session: current.authSession,
+        user: current.user,
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "private, no-store",
+        },
+      }
     )
   )
 })
@@ -225,7 +237,12 @@ app.on(["POST", "GET"], "/api/auth/*", async (c) => {
   const isBrowserFetch = Boolean(
     req.headers.get("sec-fetch-site") || req.headers.get("sec-fetch-mode")
   )
-  if (!hasOrigin && !isBrowserFetch) {
+  const allowSyntheticOrigin =
+    env.DEPLOYMENT_MODE !== "production" ||
+    Boolean(req.headers.get("x-client-type")) ||
+    Boolean(req.headers.get("authorization"))
+
+  if (!hasOrigin && !isBrowserFetch && allowSyntheticOrigin) {
     const headers = new Headers(req.headers)
     headers.set("origin", env.BETTER_AUTH_URL)
     const body =
