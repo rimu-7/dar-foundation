@@ -27,8 +27,9 @@ export const employeeCodeSequence = pgSequence("employee_code_sequence", {
 })
 export interface AttendanceCheckoutEvent {
   id: string
-  type: "check_out" | "undo_check_out"
+  type: "check_out" | "undo_check_out" | "admin_reopen" | "admin_adjust"
   at: string
+  actorName?: string | null
   locationMode?: "gps" | "manual" | null
   locationLabel?: string | null
   lat?: string | null
@@ -442,6 +443,21 @@ export const monthlyRankingEntries = pgTable(
   ]
 )
 
+export interface TaskReviewEvent {
+  id: string
+  stage:
+    | "employee_submit"
+    | "supervisor_approve"
+    | "supervisor_return"
+    | "admin_approve"
+    | "admin_return"
+  actorId: string
+  actorName: string
+  actorRole: string
+  note: string | null
+  at: string
+}
+
 export const taskAssignments = pgTable(
   "task_assignments",
   {
@@ -450,7 +466,7 @@ export const taskAssignments = pgTable(
     title: varchar("title", { length: 200 }).notNull(),
     contentMarkdown: text("content_markdown").notNull(),
     priority: varchar("priority", { length: 16 }).default("normal").notNull(),
-    status: varchar("status", { length: 20 }).default("pending").notNull(),
+    status: varchar("status", { length: 32 }).default("pending").notNull(),
     dueDate: varchar("due_date", { length: 10 }),
     senderId: varchar("sender_id", { length: 36 })
       .notNull()
@@ -465,6 +481,18 @@ export const taskAssignments = pgTable(
       .$type<string[]>()
       .$defaultFn(() => []),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    reviewHistory: jsonb("review_history")
+      .$type<TaskReviewEvent[]>()
+      .$defaultFn(() => [])
+      .notNull(),
+    supervisorReviewedAt: timestamp("supervisor_reviewed_at", {
+      withTimezone: true,
+    }),
+    supervisorReviewedBy: varchar("supervisor_reviewed_by", { length: 36 }),
+    adminReviewedAt: timestamp("admin_reviewed_at", { withTimezone: true }),
+    adminReviewedBy: varchar("admin_reviewed_by", { length: 36 }),
+    lastReturnNote: text("last_return_note"),
+    lastReturnedByRole: varchar("last_returned_by_role", { length: 32 }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

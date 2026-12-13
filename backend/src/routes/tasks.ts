@@ -1,5 +1,5 @@
 import { taskRecipients } from "../lib/task-directory.js"
-import { calendarDate } from "../lib/validation.js"
+import { calendarDate, safeHttpsUrl } from "../lib/validation.js"
 import { requestDb } from "../middleware/idempotency.js"
 import { createId } from "../lib/id.js"
 import { sql, and, desc, eq, inArray, or, ilike } from "drizzle-orm"
@@ -12,6 +12,7 @@ import {
   employeeProfiles,
   notifications,
   taskAssignments,
+  type TaskReviewEvent,
   user,
 } from "../db/index.js"
 import { logAudit } from "../lib/audit.js"
@@ -19,6 +20,7 @@ import { cachedQuery, invalidateCacheTags } from "../lib/cache.js"
 import { getEatDateString } from "../lib/timezone.js"
 import {
   type AppBindings,
+  hasAdminAccess,
   requireAuth,
   requireRole,
   requireStaff,
@@ -51,10 +53,33 @@ const updateTaskStatusSchema = z.object({
   status: z.enum(["pending", "in_progress", "completed"]),
   completionNote: z.string().trim().max(2000).optional().default(""),
   completionAttachments: z
-    .array(z.string().url())
+    .array(safeHttpsUrl)
     .max(3)
     .optional()
     .default([]),
+})
+
+const editTaskSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(3, "Task title must be at least 3 characters")
+    .max(200),
+  contentMarkdown: z
+    .string()
+    .trim()
+    .min(5, "Please write the task brief before saving")
+    .max(12000),
+  priority: z.enum(["low", "normal", "high", "urgent"]).default("normal"),
+  dueDate: z
+    .union([calendarDate, z.literal(""), z.null()])
+    .optional()
+    .default(""),
+})
+
+const reviewTaskSchema = z.object({
+  decision: z.enum(["approve", "return"]),
+  note: z.string().trim().max(2000).optional().default(""),
 })
 
 export const taskRoutes = new Hono<AppBindings>()
@@ -64,6 +89,7 @@ taskRoutes.get("/", requireAuth(), async (c) => {
   const session = c.get("sessionContext")!
   const viewerId = session.user.id
   const viewerRole = session.user.role
+  const viewerIsAdmin = hasAdminAccess(session)
   const parsedQuery = z
     .object({
       page: z.coerce.number().int().min(1).max(1000000).default(1),
@@ -72,13 +98,17 @@ taskRoutes.get("/", requireAuth(), async (c) => {
       recipientSearch: z.string().trim().max(100).default(""),
       search: z.string().trim().max(100).default(""),
       section: z
-        .enum(["all", "inbox", "sent"])
-        .default(viewerRole === "super_admin" ? "all" : "inbox"),
+        .enum(["all", "inbox", "sent", "review"])
+        .default(viewerIsAdmin ? "all" : "inbox"),
       status: z
         .enum([
           "all",
+          "active",
           "pending",
           "in_progress",
+          "under_supervisor_review",
+          "under_admin_review",
+          "revision_requested",
           "completed",
           "delegated",
           "overdue",
@@ -98,7 +128,7 @@ taskRoutes.get("/", requireAuth(), async (c) => {
 
   const cached = await cachedQuery(
     {
-      key: `tasks:pg:v1:${viewerRole}:${viewerId}:${JSON.stringify(q)}`,
+      key: `tasks:pg:v2:${viewerRole}:${viewerIsAdmin ? "adm" : "std"}:${viewerId}:${JSON.stringify(q)}`,
       tags: ["tasks", "employees", "departments"],
       ttlSeconds: 180,
     },
@@ -117,12 +147,26 @@ taskRoutes.get("/", requireAuth(), async (c) => {
       )
       const recipients = recipientResult.items
 
-      const scopeWhere =
-        viewerRole === "super_admin"
-          ? undefined
+      const scopeWhere = viewerIsAdmin
+        ? undefined
+        : viewerRole === "supervisor"
+          ? or(
+              eq(taskAssignments.recipientId, viewerId),
+              eq(taskAssignments.senderId, viewerId),
+              sql`EXISTS (SELECT 1 FROM employee_profiles ep WHERE ep.id=${taskAssignments.recipientId} AND ep.supervisor_id=${viewerId})`
+            )
           : or(
               eq(taskAssignments.recipientId, viewerId),
               eq(taskAssignments.senderId, viewerId)
+            )
+
+      const reviewSectionWhere = viewerIsAdmin
+        ? eq(taskAssignments.status, "under_admin_review")
+        : viewerRole === "supervisor"
+          ? eq(taskAssignments.status, "under_supervisor_review")
+          : and(
+              eq(taskAssignments.recipientId, viewerId),
+              eq(taskAssignments.status, "revision_requested")
             )
 
       const whereClause = and(
@@ -131,14 +175,18 @@ taskRoutes.get("/", requireAuth(), async (c) => {
           ? eq(taskAssignments.recipientId, viewerId)
           : q.section === "sent"
             ? eq(taskAssignments.senderId, viewerId)
-            : undefined,
-        q.status === "overdue"
-          ? sql`${taskAssignments.status} NOT IN ('completed','delegated') AND ${taskAssignments.dueDate}<${todayEat}`
-          : q.status === "due_today"
-            ? sql`${taskAssignments.status} NOT IN ('completed','delegated') AND ${taskAssignments.dueDate}=${todayEat}`
-            : q.status !== "all"
-              ? eq(taskAssignments.status, q.status)
+            : q.section === "review"
+              ? reviewSectionWhere
               : undefined,
+        q.status === "active"
+          ? sql`${taskAssignments.status} IN ('pending','in_progress')`
+          : q.status === "overdue"
+            ? sql`${taskAssignments.status} NOT IN ('completed','delegated') AND ${taskAssignments.dueDate}<${todayEat}`
+            : q.status === "due_today"
+              ? sql`${taskAssignments.status} NOT IN ('completed','delegated') AND ${taskAssignments.dueDate}=${todayEat}`
+              : q.status !== "all"
+                ? eq(taskAssignments.status, q.status)
+                : undefined,
         q.priority !== "all"
           ? eq(taskAssignments.priority, q.priority)
           : undefined,
@@ -179,10 +227,18 @@ taskRoutes.get("/", requireAuth(), async (c) => {
           recipientPhone: recipProf.phone,
           recipientImage: recipUser.image,
           recipientRole: taskAssignments.recipientRole,
+          recipientSupervisorId: recipProf.supervisorId,
           recipientDepartmentCode: recipDept.code,
           completionNote: taskAssignments.completionNote,
           completionAttachments: taskAssignments.completionAttachments,
           completedAt: taskAssignments.completedAt,
+          reviewHistory: taskAssignments.reviewHistory,
+          supervisorReviewedAt: taskAssignments.supervisorReviewedAt,
+          supervisorReviewedBy: taskAssignments.supervisorReviewedBy,
+          adminReviewedAt: taskAssignments.adminReviewedAt,
+          adminReviewedBy: taskAssignments.adminReviewedBy,
+          lastReturnNote: taskAssignments.lastReturnNote,
+          lastReturnedByRole: taskAssignments.lastReturnedByRole,
           createdAt: taskAssignments.createdAt,
           updatedAt: taskAssignments.updatedAt,
         })
@@ -298,9 +354,19 @@ taskRoutes.get("/", requireAuth(), async (c) => {
           completionAttachments: Array.isArray(row.completionAttachments)
             ? row.completionAttachments
             : [],
+          reviewHistory: Array.isArray(row.reviewHistory)
+            ? row.reviewHistory
+            : [],
+          supervisorReviewedAt: row.supervisorReviewedAt
+            ? row.supervisorReviewedAt.toISOString()
+            : null,
+          adminReviewedAt: row.adminReviewedAt
+            ? row.adminReviewedAt.toISOString()
+            : null,
           completedAt: row.completedAt ? row.completedAt.toISOString() : null,
           createdAt: row.createdAt.toISOString(),
           updatedAt: row.updatedAt.toISOString(),
+          isEdited: row.updatedAt.getTime() - row.createdAt.getTime() > 5000,
           isOverdue,
           isDueToday,
           daysOverdue,
@@ -322,6 +388,9 @@ taskRoutes.get("/", requireAuth(), async (c) => {
           sentTotal: sql<number>`COUNT(*) FILTER(WHERE sender_id=${viewerId})`,
           pendingCount: sql<number>`COUNT(*) FILTER(WHERE status='pending')`,
           inProgressCount: sql<number>`COUNT(*) FILTER(WHERE status='in_progress')`,
+          supervisorReviewCount: sql<number>`COUNT(*) FILTER(WHERE status='under_supervisor_review')`,
+          adminReviewCount: sql<number>`COUNT(*) FILTER(WHERE status='under_admin_review')`,
+          revisionRequestedCount: sql<number>`COUNT(*) FILTER(WHERE status='revision_requested')`,
           delegatedCount: sql<number>`COUNT(*) FILTER(WHERE status='delegated')`,
           completedCount: sql<number>`COUNT(*) FILTER(WHERE status='completed')`,
           urgentHighCount: sql<number>`COUNT(*) FILTER(WHERE status<>'completed' AND priority IN ('urgent','high'))`,
@@ -333,13 +402,23 @@ taskRoutes.get("/", requireAuth(), async (c) => {
       return {
         todayEat,
         viewerRole,
+        viewerIsAdmin,
         viewerId,
         canSendTasks:
           viewerRole === "super_admin" || viewerRole === "supervisor",
         recipients,
         inboxTasks,
         sentTasks,
-        allOrgTasks: viewerRole === "super_admin" ? entries : [],
+        allOrgTasks: viewerIsAdmin ? entries : entries,
+        reviewTasks: entries.filter((e) =>
+          viewerIsAdmin
+            ? e.status === "under_admin_review" ||
+              (viewerRole === "supervisor" &&
+                e.status === "under_supervisor_review")
+            : viewerRole === "supervisor"
+              ? e.status === "under_supervisor_review"
+              : e.status === "revision_requested" && e.recipientId === viewerId
+        ),
         summary: Object.fromEntries(
           Object.entries(counts!).map(([k, v]) => [k, Number(v)])
         ),
@@ -612,9 +691,17 @@ taskRoutes.patch("/:id/status", requireStaff(), async (c) => {
       title: taskAssignments.title,
       senderId: taskAssignments.senderId,
       recipientId: taskAssignments.recipientId,
+      recipientRole: taskAssignments.recipientRole,
+      recipientSupervisorId: employeeProfiles.supervisorId,
       status: taskAssignments.status,
+      completedAt: taskAssignments.completedAt,
+      reviewHistory: taskAssignments.reviewHistory,
     })
     .from(taskAssignments)
+    .innerJoin(
+      employeeProfiles,
+      eq(taskAssignments.recipientId, employeeProfiles.id)
+    )
     .where(eq(taskAssignments.id, taskId))
     .limit(1)
 
@@ -634,15 +721,67 @@ taskRoutes.patch("/:id/status", requireStaff(), async (c) => {
     )
   }
 
+  if (existing.status === "completed") {
+    return c.json(
+      {
+        success: false,
+        error: "This task has already been final-approved and completed.",
+      },
+      400
+    )
+  }
+
+  // Multi-stage approval routing:
+  // When an employee submits a task as completed, it goes to their Supervisor first
+  // (or straight to Super Admin if they have no supervisor or are a supervisor themselves).
+  let nextStatus: string = parsed.data.status
+  if (parsed.data.status === "completed" && isRecipient) {
+    if (
+      existing.recipientRole === "employee" &&
+      existing.recipientSupervisorId
+    ) {
+      nextStatus = "under_supervisor_review"
+    } else {
+      nextStatus = "under_admin_review"
+    }
+  }
+
   const now = new Date()
+  const prevHistory = Array.isArray(existing.reviewHistory)
+    ? existing.reviewHistory
+    : []
+  const isSubmittingForReview =
+    nextStatus === "under_supervisor_review" ||
+    nextStatus === "under_admin_review"
+  const nextHistory: TaskReviewEvent[] = isSubmittingForReview
+    ? [
+        ...prevHistory,
+        {
+          id: createId(),
+          stage: "employee_submit",
+          actorId: session.user.id,
+          actorName: session.user.name,
+          actorRole: session.user.role,
+          note: parsed.data.completionNote || null,
+          at: now.toISOString(),
+        },
+      ]
+    : prevHistory
+
   const transitioned = await db.transaction(async (tx) => {
     const changed = await tx
       .update(taskAssignments)
       .set({
-        status: parsed.data.status,
+        status: nextStatus,
         completionNote: parsed.data.completionNote || null,
         completionAttachments: parsed.data.completionAttachments,
-        completedAt: parsed.data.status === "completed" ? now : null,
+        completedAt:
+          nextStatus === "completed" ? (existing.completedAt ?? now) : null,
+        reviewHistory: nextHistory,
+        ...(isSubmittingForReview
+          ? { lastReturnNote: null, lastReturnedByRole: null }
+          : {}),
+        updatedAt: now,
       })
       .where(
         and(
@@ -653,31 +792,57 @@ taskRoutes.patch("/:id/status", requireStaff(), async (c) => {
       .returning({ id: taskAssignments.id })
     if (!changed.length) return false
 
-    if (
-      parsed.data.status === "completed" &&
-      existing.status !== "completed" &&
-      isRecipient
-    ) {
+    if (nextStatus === "under_supervisor_review" && existing.recipientSupervisorId) {
       await tx.insert(notifications).values({
         id: createId(),
-        recipientUserId: existing.senderId,
-        title: "Task Completed",
-        message: `${session.user.name} completed "${existing.title}".`,
+        recipientUserId: existing.recipientSupervisorId,
+        title: "Task Submitted for Your Review",
+        message: `${session.user.name} submitted "${existing.title}" for supervisor review.`,
         type: "task",
-        href: "/tasks",
+        href: "/tasks?section=review",
         isRead: false,
       })
+    } else if (nextStatus === "under_admin_review") {
+      const admins = await tx
+        .select({ id: user.id })
+        .from(user)
+        .innerJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
+        .where(
+          and(
+            eq(employeeProfiles.isActive, true),
+            eq(user.banned, false),
+            or(
+              eq(user.role, "super_admin"),
+              eq(employeeProfiles.isAdminDelegate, true)
+            )
+          )
+        )
+      if (admins.length > 0) {
+        await tx.insert(notifications).values(
+          admins.map((adm) => ({
+            id: createId(),
+            recipientUserId: adm.id,
+            title: "Task Ready for Final Admin Approval",
+            message: `${session.user.name} submitted "${existing.title}" for final review.`,
+            type: "task",
+            href: "/tasks?section=review",
+            isRead: false,
+          }))
+        )
+      }
     }
 
     await logAudit({
       actorUserId: session.user.id,
       actorRole: session.user.role,
-      action: "task.status_updated",
+      action: isSubmittingForReview
+        ? "task.submitted_for_review"
+        : "task.status_updated",
       entityType: "task_assignment",
       entityId: existing.id,
       metadata: {
         previousStatus: existing.status,
-        newStatus: parsed.data.status,
+        newStatus: nextStatus,
       },
       ipAddress: session.ipAddress,
     })
@@ -693,8 +858,362 @@ taskRoutes.patch("/:id/status", requireStaff(), async (c) => {
     )
 
   await invalidateCacheTags("tasks", "notifications")
-  return c.json({ success: true })
+  return c.json({ success: true, data: { status: nextStatus } })
 })
+
+taskRoutes.post(
+  "/:id/review",
+  requireRole(["super_admin", "supervisor"]),
+  async (c) => {
+    const db = requestDb(c)
+    const session = c.get("sessionContext")!
+    const taskId = c.req.param("id")
+    const body = await c.req.json().catch(() => null)
+    const parsed = reviewTaskSchema.safeParse(body)
+    if (!parsed.success) {
+      return c.json(
+        {
+          success: false,
+          error: parsed.error.issues[0]?.message ?? "Invalid review payload.",
+        },
+        400
+      )
+    }
+
+    const { decision } = parsed.data
+    const note = parsed.data.note.trim()
+    if (decision === "return" && note.length < 5) {
+      return c.json(
+        {
+          success: false,
+          error:
+            "Please include a clear revision note (at least 5 characters) when returning a task.",
+        },
+        400
+      )
+    }
+
+    const [existing] = await db
+      .select({
+        id: taskAssignments.id,
+        title: taskAssignments.title,
+        senderId: taskAssignments.senderId,
+        recipientId: taskAssignments.recipientId,
+        recipientSupervisorId: employeeProfiles.supervisorId,
+        status: taskAssignments.status,
+        reviewHistory: taskAssignments.reviewHistory,
+      })
+      .from(taskAssignments)
+      .innerJoin(
+        employeeProfiles,
+        eq(taskAssignments.recipientId, employeeProfiles.id)
+      )
+      .where(eq(taskAssignments.id, taskId))
+      .limit(1)
+
+    if (!existing) {
+      return c.json({ success: false, error: "Task record not found." }, 404)
+    }
+
+    const viewerId = session.user.id
+    const viewerIsAdmin = hasAdminAccess(session)
+
+    if (existing.status === "under_supervisor_review") {
+      const canSupervisorReview =
+        viewerId === existing.recipientSupervisorId ||
+        viewerId === existing.senderId ||
+        viewerIsAdmin
+      if (!canSupervisorReview) {
+        return c.json(
+          {
+            success: false,
+            error:
+              "Only the employee's supervisor or an Admin can review this task.",
+          },
+          403
+        )
+      }
+    } else if (existing.status === "under_admin_review") {
+      if (!viewerIsAdmin) {
+        return c.json(
+          {
+            success: false,
+            error:
+              "Only Super Admin or a promoted Supervisor Admin can give final approval.",
+          },
+          403
+        )
+      }
+    } else {
+      return c.json(
+        {
+          success: false,
+          error: "This task is not currently awaiting review.",
+        },
+        400
+      )
+    }
+
+    const now = new Date()
+    const isAdminStage = existing.status === "under_admin_review"
+    let nextStatus: string
+    let eventStage: TaskReviewEvent["stage"]
+
+    if (decision === "approve") {
+      if (isAdminStage) {
+        nextStatus = "completed"
+        eventStage = "admin_approve"
+      } else if (viewerIsAdmin && session.user.role === "super_admin") {
+        // Super Admin directly approving a supervisor-stage task finalizes it
+        nextStatus = "completed"
+        eventStage = "admin_approve"
+      } else {
+        // Supervisor passed -> escalates to Super Admin for final approval
+        nextStatus = "under_admin_review"
+        eventStage = "supervisor_approve"
+      }
+    } else {
+      nextStatus = "revision_requested"
+      eventStage = isAdminStage ? "admin_return" : "supervisor_return"
+    }
+
+    const prevHistory = Array.isArray(existing.reviewHistory)
+      ? existing.reviewHistory
+      : []
+    const nextHistory: TaskReviewEvent[] = [
+      ...prevHistory,
+      {
+        id: createId(),
+        stage: eventStage,
+        actorId: viewerId,
+        actorName: session.user.name,
+        actorRole: session.user.role,
+        note: note || null,
+        at: now.toISOString(),
+      },
+    ]
+
+    const updated = await db.transaction(async (tx) => {
+      const changed = await tx
+        .update(taskAssignments)
+        .set({
+          status: nextStatus,
+          reviewHistory: nextHistory,
+          ...(eventStage === "supervisor_approve"
+            ? {
+                supervisorReviewedAt: now,
+                supervisorReviewedBy: viewerId,
+                lastReturnNote: null,
+                lastReturnedByRole: null,
+              }
+            : {}),
+          ...(eventStage === "admin_approve"
+            ? {
+                adminReviewedAt: now,
+                adminReviewedBy: viewerId,
+                completedAt: now,
+                lastReturnNote: null,
+                lastReturnedByRole: null,
+              }
+            : {}),
+          ...(decision === "return"
+            ? {
+                completedAt: null,
+                lastReturnNote: note,
+                lastReturnedByRole: session.user.role,
+              }
+            : {}),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(taskAssignments.id, existing.id),
+            eq(taskAssignments.status, existing.status)
+          )
+        )
+        .returning({ id: taskAssignments.id })
+      if (!changed.length) return false
+
+      if (nextStatus === "under_admin_review") {
+        const admins = await tx
+          .select({ id: user.id })
+          .from(user)
+          .innerJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
+          .where(
+            and(
+              eq(employeeProfiles.isActive, true),
+              eq(user.banned, false),
+              or(
+                eq(user.role, "super_admin"),
+                eq(employeeProfiles.isAdminDelegate, true)
+              )
+            )
+          )
+        const notifs = [
+          {
+            id: createId(),
+            recipientUserId: existing.recipientId,
+            title: "Task Passed Supervisor Review",
+            message: `${session.user.name} approved "${existing.title}" and forwarded it to Super Admin for final approval.`,
+            type: "task",
+            href: "/tasks",
+            isRead: false,
+          },
+          ...admins
+            .filter((a) => a.id !== viewerId)
+            .map((adm) => ({
+              id: createId(),
+              recipientUserId: adm.id,
+              title: "Task Ready for Final Admin Approval",
+              message: `${session.user.name} passed "${existing.title}" — ready for Super Admin final review.`,
+              type: "task",
+              href: "/tasks?section=review",
+              isRead: false,
+            })),
+        ]
+        await tx.insert(notifications).values(notifs)
+      } else if (nextStatus === "completed") {
+        await tx.insert(notifications).values({
+          id: createId(),
+          recipientUserId: existing.recipientId,
+          title: "Task Final Approved",
+          message: `${session.user.name} gave final approval for "${existing.title}".`,
+          type: "task",
+          href: "/tasks",
+          isRead: false,
+        })
+      } else if (nextStatus === "revision_requested") {
+        await tx.insert(notifications).values({
+          id: createId(),
+          recipientUserId: existing.recipientId,
+          title: "Task Returned for Revision",
+          message: `${session.user.name} returned "${existing.title}": ${note}`,
+          type: "task",
+          href: "/tasks?section=review",
+          isRead: false,
+        })
+      }
+
+      await logAudit({
+        actorUserId: viewerId,
+        actorRole: session.user.role,
+        action: `task.${eventStage}`,
+        entityType: "task_assignment",
+        entityId: existing.id,
+        metadata: {
+          previousStatus: existing.status,
+          newStatus: nextStatus,
+          decision,
+          note: note || null,
+        },
+        ipAddress: session.ipAddress,
+      })
+      return true
+    })
+
+    if (!updated) {
+      return c.json(
+        {
+          success: false,
+          error: "Task state changed concurrently. Please refresh and try again.",
+        },
+        409
+      )
+    }
+
+    await invalidateCacheTags("tasks", "notifications", "audit")
+    return c.json({ success: true, data: { status: nextStatus } })
+  }
+)
+
+taskRoutes.patch(
+  "/:id",
+  requireRole(["super_admin", "supervisor"]),
+  async (c) => {
+    const db = requestDb(c)
+    const session = c.get("sessionContext")!
+    const taskId = c.req.param("id")
+    const body = await c.req.json().catch(() => null)
+    const parsed = editTaskSchema.safeParse(body)
+    if (!parsed.success) {
+      return c.json(
+        {
+          success: false,
+          error: parsed.error.issues[0]?.message ?? "Invalid task update.",
+        },
+        400
+      )
+    }
+
+    const [existing] = await db
+      .select({
+        id: taskAssignments.id,
+        title: taskAssignments.title,
+        contentMarkdown: taskAssignments.contentMarkdown,
+        priority: taskAssignments.priority,
+        dueDate: taskAssignments.dueDate,
+        senderId: taskAssignments.senderId,
+        recipientId: taskAssignments.recipientId,
+        status: taskAssignments.status,
+      })
+      .from(taskAssignments)
+      .where(eq(taskAssignments.id, taskId))
+      .limit(1)
+
+    if (!existing) {
+      return c.json({ success: false, error: "Task record not found." }, 404)
+    }
+
+    if (existing.senderId !== session.user.id && !hasAdminAccess(session)) {
+      return c.json(
+        {
+          success: false,
+          error: "Only the task sender or an Admin can edit this task.",
+        },
+        403
+      )
+    }
+
+    const nextDueDate = parsed.data.dueDate ? parsed.data.dueDate : null
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(taskAssignments)
+        .set({
+          title: parsed.data.title,
+          contentMarkdown: parsed.data.contentMarkdown,
+          priority: parsed.data.priority,
+          dueDate: nextDueDate,
+          updatedAt: new Date(),
+        })
+        .where(eq(taskAssignments.id, existing.id))
+
+      await logAudit({
+        actorUserId: session.user.id,
+        actorRole: session.user.role,
+        action: "task.updated",
+        entityType: "task_assignment",
+        entityId: existing.id,
+        metadata: {
+          before: {
+            title: existing.title,
+            priority: existing.priority,
+            dueDate: existing.dueDate,
+          },
+          after: {
+            title: parsed.data.title,
+            priority: parsed.data.priority,
+            dueDate: nextDueDate,
+          },
+        },
+        ipAddress: session.ipAddress,
+      })
+    })
+
+    await invalidateCacheTags("tasks", "audit")
+    return c.json({ success: true })
+  }
+)
 
 taskRoutes.post(
   "/:id/remind",
@@ -721,14 +1240,11 @@ taskRoutes.post(
       return c.json({ success: false, error: "Task not found." }, 404)
     }
 
-    if (
-      session.user.role !== "super_admin" &&
-      existing.senderId !== session.user.id
-    ) {
+    if (!hasAdminAccess(session) && existing.senderId !== session.user.id) {
       return c.json(
         {
           success: false,
-          error: "Only the dispatcher or Super Admin can nudge this task.",
+          error: "Only the dispatcher or an Admin can nudge this task.",
         },
         403
       )
@@ -783,14 +1299,11 @@ taskRoutes.delete(
       return c.json({ success: false, error: "Task not found." }, 404)
     }
 
-    if (
-      session.user.role !== "super_admin" &&
-      existing.senderId !== session.user.id
-    ) {
+    if (!hasAdminAccess(session) && existing.senderId !== session.user.id) {
       return c.json(
         {
           success: false,
-          error: "Only the sender or Super Admin can recall this task.",
+          error: "Only the sender or an Admin can recall this task.",
         },
         403
       )
@@ -823,8 +1336,8 @@ taskRoutes.get("/:id/children", requireAuth(), async (c) => {
     actor = c.get("sessionContext")!,
     id = c.req.param("id"),
     q = c.req.query(),
-    page = Number(q.page) || 1,
-    pageSize = Math.min(100, Number(q.pageSize) || 50)
+    page = Math.max(1, Math.min(1000000, Math.floor(Number(q.page) || 1))),
+    pageSize = Math.max(1, Math.min(100, Math.floor(Number(q.pageSize) || 50)))
   const [parent] = await db
     .select({
       senderId: taskAssignments.senderId,
@@ -835,7 +1348,7 @@ taskRoutes.get("/:id/children", requireAuth(), async (c) => {
     .limit(1)
   if (
     !parent ||
-    (actor.user.role !== "super_admin" &&
+    (!hasAdminAccess(actor) &&
       parent.senderId !== actor.user.id &&
       parent.recipientId !== actor.user.id)
   )
