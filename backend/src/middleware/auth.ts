@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto"
 import { eq, and, gt } from "drizzle-orm"
 import type { Context, MiddlewareHandler } from "hono"
 import { getConnInfo } from "@hono/node-server/conninfo"
@@ -14,6 +15,15 @@ import { env } from "../lib/env.js"
 import { type AppRole, isAppRole, STAFF_ROLES } from "../lib/permissions.js"
 
 export interface VerifiedSessionContext {
+  authSession: {
+    id: string
+    userId: string
+    expiresAt: Date
+    createdAt: Date
+    updatedAt: Date
+    ipAddress: string | null
+    userAgent: string | null
+  }
   user: {
     id: string
     name: string
@@ -169,6 +179,15 @@ export const attachSession: MiddlewareHandler<AppBindings> = async (
     : null
 
   c.set("sessionContext", {
+    authSession: {
+      id: result.session.id,
+      userId: result.session.userId,
+      expiresAt: result.session.expiresAt,
+      createdAt: result.session.createdAt,
+      updatedAt: result.session.updatedAt,
+      ipAddress: result.session.ipAddress ?? null,
+      userAgent: result.session.userAgent ?? null,
+    },
     user: {
       id: u.id,
       name: u.name,
@@ -261,14 +280,21 @@ export function requireAdminAccess(): MiddlewareHandler<AppBindings> {
   }
 }
 
+export function isMatchingBearerSecret(
+  header: string | undefined,
+  secret: string | undefined
+): boolean {
+  const trimmed = secret?.trim()
+  if (!trimmed) return false
+  const actual = Buffer.from(header ?? "")
+  const expected = Buffer.from(`Bearer ${trimmed}`)
+  return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
 export function requireCronOrAdmin(): MiddlewareHandler<AppBindings> {
   return async (c, next) => {
-    const cronSecret = env.CRON_SECRET?.trim()
-    if (cronSecret) {
-      const authHeader = c.req.header("authorization") ?? ""
-      if (authHeader === `Bearer ${cronSecret}`) {
-        return next()
-      }
+    if (isMatchingBearerSecret(c.req.header("authorization"), env.CRON_SECRET)) {
+      return next()
     }
 
     const session = c.get("sessionContext")

@@ -28,7 +28,13 @@ export function rateLimit(
       (options.identity === "ip" ? undefined : session?.user.id) ??
       extractClientIp(c) ??
       "anonymous"
-    const bucket = Math.floor(Date.now() / (options.windowSeconds * 1000))
+    const windowMs = options.windowSeconds * 1000
+    const now = Date.now()
+    const bucket = Math.floor(now / windowMs)
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(((bucket + 1) * windowMs - now) / 1000)
+    )
     const key = `rl:${options.keyPrefix}:${identity}:${bucket}`
 
     try {
@@ -48,7 +54,7 @@ export function rateLimit(
       c.header("X-RateLimit-Remaining", String(remaining))
 
       if (count > options.maxRequests) {
-        c.header("Retry-After", String(options.windowSeconds))
+        c.header("Retry-After", String(retryAfterSeconds))
         return c.json(
           {
             success: false,

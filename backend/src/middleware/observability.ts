@@ -1,25 +1,24 @@
-import { timingSafeEqual } from "node:crypto"
 import type { MiddlewareHandler, Handler } from "hono"
 import { sql } from "drizzle-orm"
 import { db } from "../db/index.js"
 import { env } from "../lib/env.js"
 import { createId } from "../lib/id.js"
-import type { AppBindings } from "./auth.js"
+import { type AppBindings, isMatchingBearerSecret } from "./auth.js"
 
 const buckets = [0.01, 0.05, 0.1, 0.5, 1, 5]
+const MAX_METRIC_SERIES = 500
+const OVERFLOW_LABELS = `method="OTHER",route="overflow",status="0"`
+const METRICS_DB_CACHE_MS = 5_000
+
 const counters = new Map<
   string,
   { count: number; seconds: number; buckets: number[] }
 >()
+
+let cachedDbMetrics: { expiresAt: number; lines: string[] } | null = null
+
 export function hasOperationsSecret(header: string | undefined): boolean {
-  const expected = `Bearer ${env.CRON_SECRET ?? ""}`
-  const actual = Buffer.from(header ?? ""),
-    target = Buffer.from(expected)
-  return (
-    Boolean(env.CRON_SECRET) &&
-    actual.length === target.length &&
-    timingSafeEqual(actual, target)
-  )
+  return isMatchingBearerSecret(header, env.CRON_SECRET)
 }
 export const observability: MiddlewareHandler<AppBindings> = async (
   c,
@@ -31,7 +30,11 @@ export const observability: MiddlewareHandler<AppBindings> = async (
   await next()
   const seconds = (performance.now() - start) / 1000
   const route = c.req.routePath || "unmatched"
-  const labels = `method=${JSON.stringify(c.req.method)},route=${JSON.stringify(route)},status="${c.res.status}"`
+  const rawLabels = `method=${JSON.stringify(c.req.method)},route=${JSON.stringify(route)},status="${c.res.status}"`
+  const labels =
+    counters.has(rawLabels) || counters.size < MAX_METRIC_SERIES
+      ? rawLabels
+      : OVERFLOW_LABELS
   const metric = counters.get(labels) ?? {
     count: 0,
     seconds: 0,
@@ -53,6 +56,32 @@ export const observability: MiddlewareHandler<AppBindings> = async (
       durationMs: Math.round(seconds * 1000),
     })
   )
+}
+
+async function getDbMetricLines(): Promise<string[]> {
+  const now = Date.now()
+  if (cachedDbMetrics && cachedDbMetrics.expiresAt > now) {
+    return cachedDbMetrics.lines
+  }
+  const [connections, jobs] = await Promise.all([
+    db.execute(
+      sql`SELECT state, COUNT(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() GROUP BY state`
+    ),
+    db.execute(
+      sql`SELECT status, COUNT(*)::int AS count FROM background_jobs GROUP BY status`
+    ),
+  ])
+  const lines: string[] = []
+  for (const row of connections)
+    lines.push(
+      `database_connections{state=${JSON.stringify(row.state ?? "unknown")}} ${row.count}`
+    )
+  for (const row of jobs)
+    lines.push(
+      `background_jobs{status=${JSON.stringify(row.status)}} ${row.count}`
+    )
+  cachedDbMetrics = { expiresAt: now + METRICS_DB_CACHE_MS, lines }
+  return lines
 }
 
 export const metricsResponse: Handler<AppBindings> = async (c) => {
@@ -77,20 +106,7 @@ export const metricsResponse: Handler<AppBindings> = async (c) => {
       `http_request_duration_seconds_bucket{${labels},le="+Inf"} ${metric.count}`
     )
   }
-  const connections = await db.execute(
-    sql`SELECT state, COUNT(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() GROUP BY state`
-  )
-  for (const row of connections)
-    lines.push(
-      `database_connections{state=${JSON.stringify(row.state ?? "unknown")}} ${row.count}`
-    )
-  const jobs = await db.execute(
-    sql`SELECT status, COUNT(*)::int AS count FROM background_jobs GROUP BY status`
-  )
-  for (const row of jobs)
-    lines.push(
-      `background_jobs{status=${JSON.stringify(row.status)}} ${row.count}`
-    )
+  lines.push(...(await getDbMetricLines()))
   lines.push(
     `process_resident_memory_bytes ${process.memoryUsage().rss}`,
     `process_uptime_seconds ${process.uptime()}`,

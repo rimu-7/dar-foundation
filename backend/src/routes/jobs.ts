@@ -1,7 +1,11 @@
 import { and, eq, gt } from "drizzle-orm"
 import { Hono } from "hono"
 import { db, backgroundJobs, jobArtifacts } from "../db/index.js"
-import { type AppBindings, requireAuth } from "../middleware/auth.js"
+import {
+  type AppBindings,
+  hasAdminAccess,
+  requireAuth,
+} from "../middleware/auth.js"
 import { exportScopeSignature } from "../lib/analytics-export.js"
 import { publicJob } from "../lib/jobs.js"
 import { hasOperationsSecret } from "../middleware/observability.js"
@@ -22,7 +26,7 @@ jobRoutes.get("/:id", async (c) => {
     !job ||
     (!hasOperationsSecret(c.req.header("authorization")) &&
       job.requestedBy !== session?.user.id &&
-      session?.user.role !== "super_admin")
+      !hasAdminAccess(session))
   )
     return c.json({ error: "Job not found" }, 404)
   c.header("Cache-Control", "no-store")

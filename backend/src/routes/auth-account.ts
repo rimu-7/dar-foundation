@@ -1,6 +1,6 @@
 import { createId } from "../lib/id.js"
 import { isBrowserRequest } from "../lib/auth-response.js"
-import { and, eq } from "drizzle-orm"
+import { and, eq, ilike, or } from "drizzle-orm"
 import { Hono } from "hono"
 import { z } from "zod"
 import {
@@ -58,6 +58,7 @@ authAccountRoutes.post(
     identity: "ip",
     windowSeconds: 600,
     maxRequests: 5,
+    failClosed: true,
   }),
   async (c) => {
     const body = await c.req.json().catch(() => null)
@@ -86,10 +87,11 @@ authAccountRoutes.post(
         role: user.role,
         banned: user.banned,
         isActive: employeeProfiles.isActive,
+        isAdminDelegate: employeeProfiles.isAdminDelegate,
       })
       .from(user)
       .leftJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
-      .where(eq(user.email, email))
+      .where(ilike(user.email, email))
       .limit(1)
 
     if (
@@ -125,10 +127,27 @@ authAccountRoutes.post(
           })
         }
 
+        const targetIsDelegate =
+          target.role === "supervisor" && Boolean(target.isAdminDelegate)
         const admins = await tx
           .select({ id: user.id })
           .from(user)
-          .where(and(eq(user.role, "super_admin"), eq(user.banned, false)))
+          .leftJoin(employeeProfiles, eq(employeeProfiles.id, user.id))
+          .where(
+            and(
+              eq(user.banned, false),
+              targetIsDelegate
+                ? eq(user.role, "super_admin")
+                : or(
+                    eq(user.role, "super_admin"),
+                    and(
+                      eq(user.role, "supervisor"),
+                      eq(employeeProfiles.isActive, true),
+                      eq(employeeProfiles.isAdminDelegate, true)
+                    )
+                  )
+            )
+          )
 
         if (admins.length > 0) {
           await tx.insert(notifications).values(
@@ -270,6 +289,7 @@ authAccountRoutes.post("/revoke-other-sessions", requireAuth(), async (c) => {
     entityType: "user",
     entityId: current.user.id,
     metadata: {},
+    ipAddress: current.ipAddress,
   })
   return c.json({ success: true })
 })

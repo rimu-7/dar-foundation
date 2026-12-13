@@ -14,6 +14,7 @@ import {
 } from "../db/index.js"
 import {
   type AppBindings,
+  hasAdminAccess,
   requireAuth,
   requireStaff,
 } from "../middleware/auth.js"
@@ -108,7 +109,7 @@ mobileRoutes.get(
         : null,
       permissions: {
         canShareLocation: trackingEligible,
-        canViewEmployeeLocations: session.user.role === "super_admin",
+        canViewEmployeeLocations: hasAdminAccess(session),
       },
       trackingSession: row
         ? trackingSessionData(row.session, row.checkoutAt, now)

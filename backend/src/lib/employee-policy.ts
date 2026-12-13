@@ -53,6 +53,63 @@ export async function lockEmployeeManagement(
     isDelegatedAdmin,
   }
 }
+
+export interface EmployeeManagementActor {
+  role: string
+  isOwnerSuperAdmin: boolean
+  isDelegatedAdmin: boolean
+}
+
+export function assertCanManageTargetEmployee(
+  actor: EmployeeManagementActor,
+  actorId: string,
+  target: { id: string; role: string; isAdminDelegate: boolean },
+  options: {
+    action: "edit" | "status" | "delete" | "reset_password"
+    nextRole?: string
+    nextIsAdminDelegate?: boolean
+  }
+): void {
+  const targetIsDelegate =
+    target.role === "supervisor" && Boolean(target.isAdminDelegate)
+
+  if (options.action === "delete" && target.id === actorId) {
+    throw new HTTPException(400, {
+      message: "You cannot delete your own account.",
+    })
+  }
+
+  if (actor.isOwnerSuperAdmin) return
+
+  if (target.id === actorId) {
+    throw new HTTPException(403, {
+      message: "Delegated admins cannot modify their own account.",
+    })
+  }
+
+  if (target.role === "super_admin" || targetIsDelegate) {
+    throw new HTTPException(403, {
+      message:
+        "Only the Super Admin can manage Super Admin or delegated admin accounts.",
+    })
+  }
+
+  if (options.action === "edit") {
+    if (options.nextRole === "super_admin") {
+      throw new HTTPException(403, {
+        message: "Only the Super Admin can assign the Super Admin role.",
+      })
+    }
+    if (
+      options.nextIsAdminDelegate !== undefined &&
+      options.nextIsAdminDelegate !== targetIsDelegate
+    ) {
+      throw new HTTPException(403, {
+        message: "Only the Super Admin can grant or revoke admin access.",
+      })
+    }
+  }
+}
 export async function validateEmployeeReferences(
   tx: Transaction,
   input: {

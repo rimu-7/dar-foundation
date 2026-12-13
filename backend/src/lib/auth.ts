@@ -73,7 +73,9 @@ export const auth = betterAuth({
         }
       : {}),
     ipAddress: {
-      ipAddressHeaders: ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"],
+      ipAddressHeaders: env.TRUST_PROXY
+        ? ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"]
+        : [],
     },
     defaultCookieAttributes: {
       sameSite: "lax",

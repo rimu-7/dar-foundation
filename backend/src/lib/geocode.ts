@@ -1,4 +1,4 @@
-import { cachedQuery } from "./cache.js"
+import { getRedis } from "./redis.js"
 
 interface NominatimAddress {
   suburb?: string
@@ -15,73 +15,91 @@ interface NominatimAddress {
   country?: string
 }
 
+const GEOCODE_CACHE_PREFIX = "dcf:v1:geocode:"
+const GEOCODE_TTL_SECONDS = 86_400
+const inFlightGeocode = new Map<string, Promise<string | null>>()
+
 export async function resolveAreaName(
   lat: number,
   lng: number
 ): Promise<string | null> {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
 
-  const gridLat = lat.toFixed(3)
-  const gridLng = lng.toFixed(3)
+  const gridKey = `${lat.toFixed(3)},${lng.toFixed(3)}`
+  const redisKey = `${GEOCODE_CACHE_PREFIX}${gridKey}`
 
-  const cached = await cachedQuery(
-    {
-      key: `geocode:${gridLat},${gridLng}`,
-      tags: ["attendance"],
-      ttlSeconds: 86_400,
-    },
-    async () => {
-      try {
-        const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
-          lat.toFixed(6)
-        )}&lon=${encodeURIComponent(lng.toFixed(6))}&zoom=16&addressdetails=1`
+  try {
+    const cached = await getRedis().get(redisKey)
+    if (cached) return cached
+  } catch {
+    /* Redis unavailable; fall through to live lookup. */
+  }
 
-        const res = await fetch(url, {
-          headers: {
-            "User-Agent":
-              "DarCharityFoundationPortal/1.0 (https://darcharityfoundation.com.de)",
-            "Accept-Language": "en",
-          },
-          signal: AbortSignal.timeout(1800),
-        })
+  const pending = inFlightGeocode.get(gridKey)
+  if (pending) return pending
 
-        if (!res.ok) return null
-        const data = (await res.json()) as {
-          display_name?: string
-          address?: NominatimAddress
-        }
+  const work = (async (): Promise<string | null> => {
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+        lat.toFixed(6)
+      )}&lon=${encodeURIComponent(lng.toFixed(6))}&zoom=16&addressdetails=1`
 
-        const addr = data.address
-        if (addr) {
-          const locality =
-            addr.suburb ||
-            addr.neighbourhood ||
-            addr.quarter ||
-            addr.city_district ||
-            addr.village ||
-            addr.town ||
-            addr.road
-          const city =
-            addr.city || addr.municipality || addr.state_district || addr.state
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "DarCharityFoundationPortal/1.0 (https://darcharityfoundation.com.de)",
+          "Accept-Language": "en",
+        },
+        signal: AbortSignal.timeout(1800),
+      })
 
-          const parts = [locality, city].filter(
-            (part, idx, arr): part is string =>
-              Boolean(part) && arr.indexOf(part) === idx
-          )
-          if (parts.length > 0) {
-            return parts.join(", ").slice(0, 250)
-          }
-        }
-
-        if (data.display_name) {
-          return data.display_name.split(",").slice(0, 2).join(", ").trim()
-        }
-        return null
-      } catch {
-        return null
+      if (!res.ok) return null
+      const data = (await res.json()) as {
+        display_name?: string
+        address?: NominatimAddress
       }
-    }
-  )
 
-  return cached.data
+      let resolved: string | null = null
+      const addr = data.address
+      if (addr) {
+        const locality =
+          addr.suburb ||
+          addr.neighbourhood ||
+          addr.quarter ||
+          addr.city_district ||
+          addr.village ||
+          addr.town ||
+          addr.road
+        const city =
+          addr.city || addr.municipality || addr.state_district || addr.state
+
+        const parts = [locality, city].filter(
+          (part, idx, arr): part is string =>
+            Boolean(part) && arr.indexOf(part) === idx
+        )
+        if (parts.length > 0) {
+          resolved = parts.join(", ").slice(0, 250)
+        }
+      }
+
+      if (!resolved && data.display_name) {
+        resolved = data.display_name.split(",").slice(0, 2).join(", ").trim()
+      }
+
+      if (resolved) {
+        void getRedis()
+          .set(redisKey, resolved, "EX", GEOCODE_TTL_SECONDS)
+          .catch(() => {})
+      }
+
+      return resolved
+    } catch {
+      return null
+    } finally {
+      inFlightGeocode.delete(gridKey)
+    }
+  })()
+
+  inFlightGeocode.set(gridKey, work)
+  return work
 }
