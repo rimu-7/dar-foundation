@@ -1,4 +1,4 @@
-import { calendarDate } from "../lib/validation.js"
+import { calendarDate, safeHttpsUrl } from "../lib/validation.js"
 import { requestDb } from "../middleware/idempotency.js"
 import { createId } from "../lib/id.js"
 import { and, desc, eq, sql, or, ilike, ne } from "drizzle-orm"
@@ -38,7 +38,7 @@ const submitLeaveSchema = z.object({
     .trim()
     .min(5, "Please explain the leave/excuse reason (min 5 characters)")
     .max(2000),
-  attachmentUrls: z.array(z.string().url()).max(3).optional().default([]),
+  attachmentUrls: z.array(safeHttpsUrl).max(3).optional().default([]),
 })
 
 const reviewLeaveSchema = z.object({
@@ -150,6 +150,7 @@ leaveRoutes.get("/", requireAuth(), async (c) => {
           reviewerNote: leaveRequests.reviewerNote,
           reviewedAt: leaveRequests.reviewedAt,
           createdAt: leaveRequests.createdAt,
+          updatedAt: leaveRequests.updatedAt,
         })
         .from(leaveRequests)
         .innerJoin(empProf, eq(leaveRequests.employeeId, empProf.id))
@@ -170,10 +171,13 @@ leaveRoutes.get("/", requireAuth(), async (c) => {
         attachmentUrls: Array.isArray(r.attachmentUrls) ? r.attachmentUrls : [],
         reviewedAt: r.reviewedAt ? r.reviewedAt.toISOString() : null,
         createdAt: r.createdAt.toISOString(),
+        updatedAt: r.updatedAt.toISOString(),
+        isEdited: r.updatedAt.getTime() - r.createdAt.getTime() > 5000,
         isActiveToday:
           r.status === "approved" &&
           r.startDate <= todayEat &&
           r.endDate >= todayEat,
+        canEdit: r.status === "pending" && viewerProfileId === r.employeeId,
         canReview:
           r.status === "pending" &&
           r.employeeId !== viewerProfileId &&
@@ -338,6 +342,151 @@ leaveRoutes.post("/", requireStaff(), async (c) => {
   return c.json({ success: true, data: { id: requestId, totalDays } }, 201)
 })
 
+leaveRoutes.patch("/:id", requireStaff(), async (c) => {
+  const db = requestDb(c)
+  const session = c.get("sessionContext")!
+  const requestId = c.req.param("id")
+  if (!session.profile) {
+    return c.json(
+      { success: false, error: "No employee profile linked to your account." },
+      400
+    )
+  }
+
+  const body = await c.req.json().catch(() => null)
+  const parsed = submitLeaveSchema.safeParse(body)
+  if (!parsed.success) {
+    return c.json(
+      {
+        success: false,
+        error:
+          parsed.error.issues[0]?.message ?? "Invalid leave request details.",
+      },
+      400
+    )
+  }
+
+  if (parsed.data.endDate < parsed.data.startDate) {
+    return c.json(
+      {
+        success: false,
+        error: "End date must be on or after the start date.",
+      },
+      400
+    )
+  }
+
+  const totalDays = computeInclusiveDays(
+    parsed.data.startDate,
+    parsed.data.endDate
+  )
+  if (totalDays > 60) {
+    return c.json(
+      { success: false, error: "Single leave requests cannot exceed 60 days." },
+      400
+    )
+  }
+
+  const [existing] = await db
+    .select({
+      id: leaveRequests.id,
+      employeeId: leaveRequests.employeeId,
+      status: leaveRequests.status,
+      leaveType: leaveRequests.leaveType,
+      startDate: leaveRequests.startDate,
+      endDate: leaveRequests.endDate,
+      reason: leaveRequests.reason,
+    })
+    .from(leaveRequests)
+    .where(eq(leaveRequests.id, requestId))
+    .limit(1)
+
+  if (!existing) {
+    return c.json({ success: false, error: "Leave request not found." }, 404)
+  }
+
+  if (existing.employeeId !== session.profile.id) {
+    return c.json(
+      {
+        success: false,
+        error: "You can only edit your own pending leave requests.",
+      },
+      403
+    )
+  }
+
+  if (existing.status !== "pending") {
+    return c.json(
+      {
+        success: false,
+        error: "Only pending leave requests can be edited.",
+      },
+      409
+    )
+  }
+
+  const updated = await db.transaction(async (tx) => {
+    const changed = await tx
+      .update(leaveRequests)
+      .set({
+        leaveType: parsed.data.leaveType,
+        startDate: parsed.data.startDate,
+        endDate: parsed.data.endDate,
+        totalDays,
+        reason: parsed.data.reason,
+        attachmentUrls: parsed.data.attachmentUrls,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(leaveRequests.id, existing.id),
+          eq(leaveRequests.status, "pending")
+        )
+      )
+      .returning({ id: leaveRequests.id })
+
+    if (!changed.length) return false
+
+    await logAudit({
+      actorUserId: session.user.id,
+      actorRole: session.user.role,
+      action: "leave.updated",
+      entityType: "leave_request",
+      entityId: existing.id,
+      metadata: {
+        before: {
+          leaveType: existing.leaveType,
+          startDate: existing.startDate,
+          endDate: existing.endDate,
+          reason: existing.reason,
+        },
+        after: {
+          leaveType: parsed.data.leaveType,
+          startDate: parsed.data.startDate,
+          endDate: parsed.data.endDate,
+          totalDays,
+          reason: parsed.data.reason,
+        },
+      },
+      ipAddress: session.ipAddress,
+    })
+    return true
+  })
+
+  if (!updated) {
+    return c.json(
+      {
+        success: false,
+        error: "This leave request was already reviewed and can no longer be edited.",
+      },
+      409
+    )
+  }
+
+  await invalidateCacheTags("leave", "audit")
+  return c.json({ success: true, data: { id: existing.id, totalDays } })
+})
+
 leaveRoutes.patch(
   "/:id/review",
   requireRole(["super_admin", "supervisor"]),
@@ -403,13 +552,35 @@ leaveRoutes.patch(
       )
     }
 
-    if (existing.status !== "pending") {
+    if (existing.status === "cancelled") {
       return c.json(
         {
           success: false,
-          error: "Only pending leave requests can be reviewed.",
+          error: "Cancelled leave requests cannot be reviewed.",
         },
         409
+      )
+    }
+
+    if (existing.status === parsed.data.decision) {
+      return c.json(
+        {
+          success: false,
+          error: `This leave request is already ${existing.status}.`,
+        },
+        409
+      )
+    }
+
+    const isOverride = existing.status !== "pending"
+    if (isOverride && !isAdmin) {
+      return c.json(
+        {
+          success: false,
+          error:
+            "Only Super Admin or a promoted Supervisor Admin can change a finalized leave decision.",
+        },
+        403
       )
     }
 
@@ -426,18 +597,24 @@ leaveRoutes.patch(
         .where(
           and(
             eq(leaveRequests.id, existing.id),
-            eq(leaveRequests.status, "pending")
+            eq(leaveRequests.status, existing.status)
           )
         )
         .returning({ id: leaveRequests.id })
       if (!changed.length) return false
 
       if (existing.employeeId !== session.user.id) {
+        const decisionWord =
+          parsed.data.decision === "approved" ? "Approved" : "Declined"
         await tx.insert(notifications).values({
           id: createId(),
           recipientUserId: existing.employeeId,
-          title: `Leave Request ${parsed.data.decision === "approved" ? "Approved" : "Declined"}`,
-          message: `${session.user.name} ${parsed.data.decision} your request for ${existing.startDate} to ${existing.endDate}.`,
+          title: isOverride
+            ? `Leave Decision Changed to ${decisionWord}`
+            : `Leave Request ${decisionWord}`,
+          message: isOverride
+            ? `${session.user.name} updated your leave request (${existing.startDate} to ${existing.endDate}) from ${existing.status} to ${parsed.data.decision}.`
+            : `${session.user.name} ${parsed.data.decision} your request for ${existing.startDate} to ${existing.endDate}.`,
           type: "leave",
           href: "/leave",
           isRead: false,
@@ -447,10 +624,14 @@ leaveRoutes.patch(
       await logAudit({
         actorUserId: session.user.id,
         actorRole: session.user.role,
-        action: `leave.${parsed.data.decision}`,
+        action: isOverride
+          ? `leave.override_${parsed.data.decision}`
+          : `leave.${parsed.data.decision}`,
         entityType: "leave_request",
         entityId: existing.id,
         metadata: {
+          previousStatus: existing.status,
+          newStatus: parsed.data.decision,
           startDate: existing.startDate,
           endDate: existing.endDate,
           reviewerNote: parsed.data.reviewerNote,
@@ -463,7 +644,7 @@ leaveRoutes.patch(
       return c.json(
         {
           success: false,
-          error: "This request was already reviewed or cancelled.",
+          error: "This request was already updated or cancelled.",
         },
         409
       )
@@ -474,7 +655,8 @@ leaveRoutes.patch(
       "attendance",
       "grades",
       "rankings",
-      "notifications"
+      "notifications",
+      "audit"
     )
     return c.json({ success: true })
   }
