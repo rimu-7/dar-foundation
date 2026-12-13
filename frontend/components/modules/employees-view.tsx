@@ -223,7 +223,7 @@ export function EmployeesView({
   )
   const [jobTitle, setJobTitle] = React.useState("")
   const [phone, setPhone] = React.useState("")
-  const [role, setRole] = React.useState<"employee" | "supervisor">("employee")
+  const [role, setRole] = React.useState<AppRole>("employee")
   const [supervisorId, setSupervisorId] = React.useState<string>("none")
   const [shiftId, setShiftId] = React.useState<string>(
     data.shifts[0]?.id ?? "none"
@@ -336,6 +336,7 @@ export function EmployeesView({
         temporaryPassword: res.data.temporaryPassword,
         activationExpiresAt: res.data.activationExpiresAt,
       })
+      setRole("employee")
       setPhotoUrl(null)
       setJobTitle("")
       setPhone("")
@@ -1215,8 +1216,16 @@ export function EmployeesView({
                         <Select
                           value={role}
                           onValueChange={(v) => {
-                            if (v === "employee" || v === "supervisor")
+                            if (
+                              v === "employee" ||
+                              v === "supervisor" ||
+                              (v === "super_admin" && isOwnerSuperAdmin)
+                            ) {
                               setRole(v)
+                              if (v === "super_admin") {
+                                setSupervisorId("none")
+                              }
+                            }
                           }}
                         >
                           <SelectTrigger className="w-full">
@@ -1227,8 +1236,19 @@ export function EmployeesView({
                             <SelectItem value="supervisor">
                               Supervisor
                             </SelectItem>
+                            {isOwnerSuperAdmin && (
+                              <SelectItem value="super_admin">
+                                Super Admin
+                              </SelectItem>
+                            )}
                           </SelectContent>
                         </Select>
+                        {role === "super_admin" && (
+                          <FieldDescription className="text-[11px]">
+                            Grants full Super Admin access identical to your
+                            account.
+                          </FieldDescription>
+                        )}
                       </Field>
                       <Field>
                         <FieldLabel>Department</FieldLabel>

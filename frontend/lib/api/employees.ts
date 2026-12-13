@@ -26,7 +26,7 @@ const registerEmployeeSchema = z.object({
       message:
         "Phone number must be at least 8 characters (used as the initial login password)",
     }),
-  role: z.enum(["employee", "supervisor"]),
+  role: z.enum(["super_admin", "supervisor", "employee"]),
   supervisorId: z.string().nullable().optional(),
   shiftId: z.string().nullable().optional(),
   hireDate: z.iso.date().optional(),
@@ -82,7 +82,7 @@ export interface RegisteredEmployeeCredential {
   name: string
   email: string
   phone: string
-  role: "employee" | "supervisor"
+  role: "super_admin" | "supervisor" | "employee"
   jobTitle: string
   departmentName: string
   shiftName: string | null

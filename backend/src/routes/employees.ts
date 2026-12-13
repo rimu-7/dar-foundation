@@ -77,7 +77,7 @@ const registerEmployeeSchema = z.object({
     .string()
     .min(8, "Password must be at least 8 characters")
     .optional(),
-  role: z.enum(["supervisor", "employee"]).default("employee"),
+  role: z.enum(["super_admin", "supervisor", "employee"]).default("employee"),
   departmentId: z.string().min(1, "Department is required"),
   supervisorId: z.string().nullable().optional(),
   shiftId: z.string().nullable().optional(),
@@ -724,6 +724,21 @@ employeeRoutes.post("/", requireAdminAccess(), async (c) => {
     )
   }
 
+  const creatingSuperAdmin = parsed.data.role === "super_admin"
+  if (creatingSuperAdmin && !isOwnerSuperAdmin(session)) {
+    return c.json(
+      {
+        success: false,
+        error: "Only a Super Admin can create another Super Admin account.",
+      },
+      403
+    )
+  }
+
+  const effectiveSupervisorId = creatingSuperAdmin
+    ? null
+    : parsed.data.supervisorId || null
+
   const cleanPrefix =
     sanitizeEmailLocalPart(parsed.data.email) ||
     buildCorporateEmailBase(parsed.data.name)
@@ -755,14 +770,14 @@ employeeRoutes.post("/", requireAdminAccess(), async (c) => {
           )
           .limit(1)
       : Promise.resolve([]),
-    parsed.data.supervisorId
+    effectiveSupervisorId
       ? db
           .select({ id: employeeProfiles.id, role: user.role })
           .from(employeeProfiles)
           .innerJoin(user, eq(employeeProfiles.id, user.id))
           .where(
             and(
-              eq(employeeProfiles.id, parsed.data.supervisorId),
+              eq(employeeProfiles.id, effectiveSupervisorId),
               eq(employeeProfiles.isActive, true)
             )
           )
@@ -795,7 +810,7 @@ employeeRoutes.post("/", requireAdminAccess(), async (c) => {
     )
   }
   if (
-    parsed.data.supervisorId &&
+    effectiveSupervisorId &&
     (!supRows[0] ||
       (supRows[0].role !== "supervisor" && supRows[0].role !== "super_admin"))
   ) {
@@ -811,8 +826,13 @@ employeeRoutes.post("/", requireAdminAccess(), async (c) => {
   const hireDate = parsed.data.hireDate ?? getEatDateString()
 
   const employeeCode = await db.transaction(async (tx) => {
-    await lockEmployeeManagement(tx, session.user.id)
-    await validateEmployeeReferences(tx, parsed.data)
+    await lockEmployeeManagement(tx, session.user.id, {
+      ownerOnly: creatingSuperAdmin,
+    })
+    await validateEmployeeReferences(tx, {
+      ...parsed.data,
+      supervisorId: effectiveSupervisorId,
+    })
     const [allocated] = await tx.execute(
       sql`SELECT nextval('employee_code_sequence') AS number`
     )
@@ -842,7 +862,7 @@ employeeRoutes.post("/", requireAdminAccess(), async (c) => {
       id: employeeId,
       employeeCode: generatedCode,
       departmentId: parsed.data.departmentId,
-      supervisorId: parsed.data.supervisorId || null,
+      supervisorId: effectiveSupervisorId,
       shiftId: parsed.data.shiftId || null,
       jobTitle: parsed.data.jobTitle,
       phone: parsed.data.phone ?? "",
