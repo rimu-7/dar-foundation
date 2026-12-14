@@ -263,7 +263,7 @@ function WorkflowStepPill({
   return (
     <div
       className={cn(
-        "flex items-center gap-2.5 rounded-lg border px-3 py-2 text-xs transition-colors",
+        "flex min-w-0 items-center gap-2.5 overflow-hidden rounded-lg border px-3 py-2 text-xs transition-colors",
         pillStyle
       )}
     >
@@ -275,9 +275,11 @@ function WorkflowStepPill({
       >
         {state === "done" ? <CheckCircle2 className="size-3.5" /> : stepNumber}
       </span>
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <div className="truncate font-semibold">{label}</div>
-        <div className="truncate text-[11px] opacity-80">{detail}</div>
+        <div className="truncate text-[11px] opacity-80" title={detail}>
+          {detail}
+        </div>
       </div>
     </div>
   )
@@ -764,7 +766,7 @@ export function DailyReportsView({
       : 0
 
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full space-y-6 pb-16 sm:pb-6">
       {feedback && (
         <Alert
           variant={feedback.type === "error" ? "destructive" : "default"}
