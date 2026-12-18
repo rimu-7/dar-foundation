@@ -1,0 +1,27 @@
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  nginx:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /etc/ssl/cloudflare:/etc/ssl/cloudflare:ro
+      - nginx_cache:/var/cache/nginx/dar
+    init: true
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 15s
+    logging: *logging
+
+volumes:
+  nginx_cache:
