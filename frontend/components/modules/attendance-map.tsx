@@ -20,6 +20,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
+import { Input } from "@/components/ui/input"
 import {
   Map,
   MapControls,
@@ -33,13 +34,16 @@ import { formatDurationMinutes, formatEatTime } from "@/lib/timezone"
 import type { AttendanceMapRecord } from "@/lib/types/attendance"
 import {
   Building2,
+  Calendar,
   Clock,
   Crosshair,
   MapPin,
   MapPinned,
   Maximize2,
   Navigation,
+  Search,
   UserCheck,
+  Users,
 } from "lucide-react"
 import * as React from "react"
 
@@ -143,7 +147,35 @@ export function AttendanceMap({
   onSelectRecord: (id: string | null) => void
 }) {
   const [pinMode, setPinMode] = React.useState<"in" | "out">("in")
+  const [listFilter, setListFilter] = React.useState<"all" | "gps" | "manual">(
+    "all"
+  )
+  const [listSearch, setListSearch] = React.useState("")
   const [fitTrigger, setFitTrigger] = React.useState(0)
+
+  const checkInPinCount = React.useMemo(
+    () =>
+      records.filter(
+        (r) =>
+          r.checkInLat &&
+          r.checkInLng &&
+          Number.isFinite(Number(r.checkInLat)) &&
+          Number.isFinite(Number(r.checkInLng))
+      ).length,
+    [records]
+  )
+
+  const checkOutPinCount = React.useMemo(
+    () =>
+      records.filter(
+        (r) =>
+          r.checkOutLat &&
+          r.checkOutLng &&
+          Number.isFinite(Number(r.checkOutLat)) &&
+          Number.isFinite(Number(r.checkOutLng))
+      ).length,
+    [records]
+  )
 
   const pins = React.useMemo<PinPoint[]>(() => {
     const rawList: Array<{
@@ -217,6 +249,51 @@ export function AttendanceMap({
     [pins, selectedRecordId]
   )
 
+  const pinIdSet = React.useMemo(
+    () => new Set(pins.map((p) => p.record.id)),
+    [pins]
+  )
+
+  const manualRecordsCount = React.useMemo(
+    () =>
+      records.filter((r) => {
+        const hasIn =
+          r.checkInLat &&
+          r.checkInLng &&
+          Number.isFinite(Number(r.checkInLat)) &&
+          Number.isFinite(Number(r.checkInLng))
+        const hasOut =
+          r.checkOutLat &&
+          r.checkOutLng &&
+          Number.isFinite(Number(r.checkOutLat)) &&
+          Number.isFinite(Number(r.checkOutLng))
+        return !hasIn && !hasOut
+      }).length,
+    [records]
+  )
+
+  const directoryRecords = React.useMemo(() => {
+    const q = listSearch.trim().toLowerCase()
+    return records.filter((r) => {
+      const hasAnyGps = Boolean(
+        (r.checkInLat && r.checkInLng) || (r.checkOutLat && r.checkOutLng)
+      )
+      if (listFilter === "gps" && !hasAnyGps) return false
+      if (listFilter === "manual" && hasAnyGps) return false
+      if (q) {
+        const matches =
+          r.employeeName.toLowerCase().includes(q) ||
+          r.employeeCode.toLowerCase().includes(q) ||
+          r.departmentName.toLowerCase().includes(q) ||
+          r.attendanceDate.includes(q) ||
+          (r.checkInManualLocation ?? "").toLowerCase().includes(q) ||
+          (r.checkOutManualLocation ?? "").toLowerCase().includes(q)
+        if (!matches) return false
+      }
+      return true
+    })
+  }, [records, listFilter, listSearch])
+
   return (
     <Card className="overflow-hidden shadow-xs">
       <CardHeader className="gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
@@ -224,13 +301,19 @@ export function AttendanceMap({
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle className="flex items-center gap-2 text-base">
               <MapPinned className="size-4 text-primary" />
-              <span>Staff GPS Attendance Map</span>
+              <span>Staff Locations &amp; GPS Map</span>
             </CardTitle>
-            <Badge variant="secondary">{pins.length} GPS pins</Badge>
+            <Badge variant="secondary">{records.length} staff logs</Badge>
+            <Badge variant="outline">{pins.length} GPS pins</Badge>
+            {manualRecordsCount > 0 && (
+              <Badge variant="outline">
+                {manualRecordsCount} manual area
+              </Badge>
+            )}
           </div>
           <CardDescription>
-            Click any marker to inspect the area name, check-in time, and GPS
-            accuracy.
+            View every employee&apos;s location across selected dates. Click any
+            staff member or map marker to inspect area, time, and GPS accuracy.
           </CardDescription>
         </div>
 
@@ -247,25 +330,21 @@ export function AttendanceMap({
               }}
             >
               <Navigation className="size-3" />
-              <span>Check-In Pins</span>
+              <span>Check-In ({checkInPinCount})</span>
             </Button>
-            {records.some(
-              (record) => record.checkOutLat && record.checkOutLng
-            ) && (
-              <Button
-                type="button"
-                size="xs"
-                className="flex-1 sm:flex-none"
-                variant={pinMode === "out" ? "default" : "ghost"}
-                onClick={() => {
-                  setPinMode("out")
-                  onSelectRecord(null)
-                }}
-              >
-                <Clock className="size-3" />
-                <span>Check-Out Pins</span>
-              </Button>
-            )}
+            <Button
+              type="button"
+              size="xs"
+              className="flex-1 sm:flex-none"
+              variant={pinMode === "out" ? "default" : "ghost"}
+              onClick={() => {
+                setPinMode("out")
+                onSelectRecord(null)
+              }}
+            >
+              <Clock className="size-3" />
+              <span>Check-Out ({checkOutPinCount})</span>
+            </Button>
           </div>
 
           {pins.length > 0 && (
@@ -287,38 +366,58 @@ export function AttendanceMap({
       </CardHeader>
 
       <CardContent className="p-0">
-        {pins.length === 0 ? (
+        {records.length === 0 ? (
           <div className="p-6">
             <Empty className="border border-border py-12">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
                   <MapPin />
                 </EmptyMedia>
-                <EmptyTitle>
-                  No {pinMode === "in" ? "Check-In" : "Check-Out"} GPS Pins
-                  Match
-                </EmptyTitle>
+                <EmptyTitle>No Staff Locations Match</EmptyTitle>
                 <EmptyDescription>
-                  Adjust your search or date filters above to inspect staff
-                  check-in coordinates on the map.
+                  Adjust your date range, employee, or department filters above
+                  to inspect staff locations.
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
           </div>
         ) : (
-          <div className="relative h-[62dvh] max-h-[560px] min-h-[420px] w-full sm:h-[520px] sm:max-h-none md:h-[580px] lg:h-[640px] xl:h-[700px]">
-            <Map center={[39.2803, -6.816]} zoom={11}>
-              <MapControls
-                position="top-right"
-                showZoom
-                showCompass
-                showFullscreen
-              />
-              <MapViewportController
-                pins={pins}
-                selectedPin={selectedPin}
-                fitTrigger={fitTrigger}
-              />
+          <div className="grid lg:grid-cols-[1fr_340px]">
+            <div className="relative h-[52dvh] max-h-[560px] min-h-[380px] w-full sm:h-[500px] sm:max-h-none md:h-[560px] lg:h-[600px]">
+              {pins.length === 0 ? (
+                <div className="flex h-full items-center justify-center p-6">
+                  <Empty className="border border-border py-10">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <MapPin />
+                      </EmptyMedia>
+                      <EmptyTitle>
+                        No {pinMode === "in" ? "Check-In" : "Check-Out"} GPS
+                        Pins
+                      </EmptyTitle>
+                      <EmptyDescription>
+                        {records.length} staff location
+                        {records.length === 1 ? "" : "s"} recorded via manual
+                        area (shown in the list) or switch between Check-In and
+                        Check-Out pins above.
+                      </EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                </div>
+              ) : (
+                <>
+                  <Map center={[39.2803, -6.816]} zoom={11}>
+                    <MapControls
+                      position="top-right"
+                      showZoom
+                      showCompass
+                      showFullscreen
+                    />
+                    <MapViewportController
+                      pins={pins}
+                      selectedPin={selectedPin}
+                      fitTrigger={fitTrigger}
+                    />
 
               {pins.map((pin) => {
                 const isSelected = pin.record.id === selectedRecordId
@@ -369,8 +468,11 @@ export function AttendanceMap({
                           />
                           <div className="opacity-90">{pin.areaLabel}</div>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] opacity-80">
+                            <span className="font-mono">
+                              {pin.record.attendanceDate}
+                            </span>
                             <span className="capitalize">
-                              {pin.record.status}
+                              · {pin.record.status}
                               {pin.record.lateMinutes > 0
                                 ? ` (+${pin.record.lateMinutes}m)`
                                 : ""}
@@ -520,15 +622,156 @@ export function AttendanceMap({
               )}
             </Map>
 
-            <div className="pointer-events-none absolute bottom-2 left-2 z-10 flex items-center gap-3 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-[11px] shadow-xs">
-              <span className="flex items-center gap-1.5">
-                <span className="size-2.5 rounded-full bg-primary" />
-                <span>On Time</span>
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="size-2.5 rounded-full bg-destructive" />
-                <span>Late Arrival</span>
-              </span>
+                  <div className="pointer-events-none absolute bottom-2 left-2 z-10 flex items-center gap-3 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-[11px] shadow-xs">
+                    <span className="flex items-center gap-1.5">
+                      <span className="size-2.5 rounded-full bg-primary" />
+                      <span>On Time</span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <span className="size-2.5 rounded-full bg-destructive" />
+                      <span>Late Arrival</span>
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex max-h-[420px] flex-col border-t border-border bg-muted/15 lg:max-h-[600px] lg:border-t-0 lg:border-l">
+              <div className="space-y-2 border-b border-border p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <Users className="size-3.5 text-primary" />
+                    <span>All Staff Locations ({directoryRecords.length})</span>
+                  </span>
+                </div>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={listSearch}
+                    onChange={(e) => setListSearch(e.target.value)}
+                    placeholder="Filter name, area, date..."
+                    className="h-8 bg-background pl-8 text-xs"
+                  />
+                </div>
+                <div className="flex gap-1">
+                  {(
+                    [
+                      ["all", `All (${records.length})`],
+                      ["gps", `GPS (${records.length - manualRecordsCount})`],
+                      ["manual", `Manual (${manualRecordsCount})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setListFilter(key)}
+                      className={`flex-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                        listFilter === key
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex-1 divide-y divide-border overflow-y-auto">
+                {directoryRecords.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    No staff locations match this filter.
+                  </div>
+                ) : (
+                  directoryRecords.map((rec) => {
+                    const hasCheckInGps = Boolean(
+                      rec.checkInLat && rec.checkInLng
+                    )
+                    const hasCheckOutGps = Boolean(
+                      rec.checkOutLat && rec.checkOutLng
+                    )
+                    const isPinnedInCurrentMode = pinIdSet.has(rec.id)
+                    const isSelected = rec.id === selectedRecordId
+                    const locationText =
+                      (pinMode === "out"
+                        ? rec.checkOutManualLocation ||
+                          (rec.checkOutLat && rec.checkOutLng
+                            ? `${Number(rec.checkOutLat).toFixed(4)}, ${Number(rec.checkOutLng).toFixed(4)}`
+                            : null)
+                        : null) ||
+                      rec.checkInManualLocation ||
+                      (rec.checkInLat && rec.checkInLng
+                        ? `${Number(rec.checkInLat).toFixed(4)}, ${Number(rec.checkInLng).toFixed(4)}`
+                        : "Manual / Unspecified")
+
+                    return (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        onClick={() => {
+                          if (!isPinnedInCurrentMode) {
+                            if (pinMode === "in" && hasCheckOutGps) {
+                              setPinMode("out")
+                            } else if (pinMode === "out" && hasCheckInGps) {
+                              setPinMode("in")
+                            }
+                          }
+                          if (hasCheckInGps || hasCheckOutGps) {
+                            onSelectRecord(isSelected ? null : rec.id)
+                          }
+                        }}
+                        className={`flex w-full items-start gap-2.5 p-3 text-left transition-colors ${
+                          isSelected
+                            ? "bg-primary/10"
+                            : "hover:bg-muted/50"
+                        } ${!hasCheckInGps && !hasCheckOutGps ? "cursor-default" : ""}`}
+                      >
+                        <EmployeeAvatar
+                          name={rec.employeeName}
+                          image={rec.employeeImage}
+                          size="sm"
+                          shape="circle"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {rec.employeeName}
+                            </span>
+                            <Badge
+                              variant={
+                                hasCheckInGps || hasCheckOutGps
+                                  ? "secondary"
+                                  : "outline"
+                              }
+                              className="shrink-0 text-[10px]"
+                            >
+                              {hasCheckInGps || hasCheckOutGps
+                                ? "GPS"
+                                : "Manual"}
+                            </Badge>
+                          </div>
+                          <div className="flex items-start gap-1 text-[11px] text-foreground/85">
+                            <MapPin className="mt-0.5 size-3 shrink-0 text-primary" />
+                            <span className="line-clamp-2 break-words">
+                              {locationText}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground">
+                            <span className="inline-flex items-center gap-0.5 font-mono">
+                              <Calendar className="size-2.5" />
+                              {rec.attendanceDate}
+                            </span>
+                            <span>In {formatEatTime(rec.checkInAt)}</span>
+                            {rec.checkOutAt && (
+                              <span>· Out {formatEatTime(rec.checkOutAt)}</span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
             </div>
           </div>
         )}

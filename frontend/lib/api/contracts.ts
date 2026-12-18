@@ -238,6 +238,7 @@ const contracts = {
       status: z.string(),
       startDate: z.string().optional(),
       endDate: z.string().optional(),
+      employeeId: z.string().optional(),
       departmentId: z.string().optional(),
       supervisorId: z.string().optional(),
       shiftId: z.string().optional(),
@@ -268,6 +269,15 @@ const contracts = {
           })
         ),
         shifts: z.array(z.object({ id: z.string(), name: z.string() })),
+        employees: z
+          .array(
+            z.object({
+              id: z.string(),
+              name: z.string(),
+              employeeCode: z.string(),
+            })
+          )
+          .optional(),
       })
       .optional(),
     todayOwnRecord: z.union([
@@ -1729,6 +1739,8 @@ const contracts = {
     rankingsPublished: z.union([z.literal(false), z.literal(true)]),
     requiresCheckIn: z.union([z.literal(false), z.literal(true)]).optional(),
     hasCheckedInToday: z.union([z.literal(false), z.literal(true)]).optional(),
+    hasCheckedOutToday: z.union([z.literal(false), z.literal(true)]).optional(),
+    todayCheckInAt: z.union([z.null(), z.string()]).optional(),
     isOnApprovedLeaveToday: z
       .union([z.literal(false), z.literal(true)])
       .optional(),

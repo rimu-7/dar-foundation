@@ -308,12 +308,18 @@ app.get("/api/v1/me", requireAuth({ allowPasswordChange: true }), async (c) => {
     !session.user.banned
 
   let hasCheckedInToday = false
+  let hasCheckedOutToday = false
+  let todayCheckInAt: string | null = null
   let isOnApprovedLeaveToday = false
 
   if (isActiveStaff) {
     const [todayAtt, todayLeave] = await Promise.all([
       db
-        .select({ id: attendanceRecords.id })
+        .select({
+          id: attendanceRecords.id,
+          checkInAt: attendanceRecords.checkInAt,
+          checkOutAt: attendanceRecords.checkOutAt,
+        })
         .from(attendanceRecords)
         .where(
           and(
@@ -337,6 +343,10 @@ app.get("/api/v1/me", requireAuth({ allowPasswordChange: true }), async (c) => {
         .limit(1),
     ])
     hasCheckedInToday = Boolean(todayAtt[0])
+    hasCheckedOutToday = Boolean(todayAtt[0]?.checkOutAt)
+    todayCheckInAt = todayAtt[0]?.checkInAt
+      ? todayAtt[0].checkInAt.toISOString()
+      : null
     isOnApprovedLeaveToday = Boolean(todayLeave[0])
   }
 
@@ -351,6 +361,8 @@ app.get("/api/v1/me", requireAuth({ allowPasswordChange: true }), async (c) => {
     rankingsPublished: session.rankingsPublished,
     requiresCheckIn,
     hasCheckedInToday,
+    hasCheckedOutToday,
+    todayCheckInAt,
     isOnApprovedLeaveToday,
   })
 })

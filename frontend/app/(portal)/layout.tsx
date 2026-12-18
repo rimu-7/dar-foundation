@@ -1,6 +1,7 @@
 import { AppShell } from "@/components/app-shell"
 import { AuthProvider } from "@/components/auth-provider"
 import { BackgroundJobStatus } from "@/components/background-job-status"
+import { CheckoutGracePopup } from "@/components/checkout-grace-popup"
 import { DailyCheckInGate } from "@/components/daily-checkin-gate"
 import { PortalRefresh } from "@/components/portal-refresh"
 import { getPortalSession } from "@/lib/auth-server"
@@ -31,6 +32,7 @@ export default async function PortalLayout({
         initialRankingsPublished={session.rankingsPublished}
       >
         <BackgroundJobStatus userId={session.user.id} />
+        <CheckoutGracePopup initialSession={session} />
         <DailyCheckInGate initialSession={session}>{children}</DailyCheckInGate>
       </AppShell>
     </AuthProvider>

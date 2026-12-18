@@ -162,13 +162,6 @@ export function AttendanceView({
   const [pendingConsentAction, setPendingConsentAction] = React.useState<
     "in" | "out" | null
   >(null)
-  const [fallbackModalType, setFallbackModalType] = React.useState<
-    "in" | "out" | null
-  >(null)
-  const [gpsFailureReason, setGpsFailureReason] = React.useState<
-    "insecure_origin" | "permission_denied" | "unavailable" | "timeout" | null
-  >(null)
-  const [manualLocation, setManualLocation] = React.useState("")
   const [notes, setNotes] = React.useState("")
   const [gpsLoading, setGpsLoading] = React.useState(false)
 
@@ -187,11 +180,11 @@ export function AttendanceView({
     timing: "early" | "late"
     message: string
     payload: {
-      mode: "gps" | "manual"
-      lat: number | null
-      lng: number | null
+      mode: "gps"
+      lat: number
+      lng: number
       accuracy: number | null
-      manualLocation: string | null
+      manualLocation: null
       notes: string | null
     }
   } | null>(null)
@@ -233,6 +226,9 @@ export function AttendanceView({
   )
   const [shiftFilter, setShiftFilter] = useSyncedField(
     data.filters.shiftId ?? "all"
+  )
+  const [empFilter, setEmpFilter] = useSyncedField(
+    data.filters.employeeId || "all"
   )
   const [locModeFilter, setLocModeFilter] = useSyncedField(
     data.filters.locationMode ?? "all"
@@ -320,11 +316,11 @@ export function AttendanceView({
   function submitAttendance(
     type: "in" | "out",
     payload: {
-      mode: "gps" | "manual"
-      lat: number | null
-      lng: number | null
+      mode: "gps"
+      lat: number
+      lng: number
       accuracy: number | null
-      manualLocation: string | null
+      manualLocation: null
       notes: string | null
     }
   ) {
@@ -356,7 +352,6 @@ export function AttendanceView({
             res.code === "EARLY_CHECKOUT_NOTE_REQUIRED" ||
             res.code === "LATE_CHECKOUT_NOTE_REQUIRED"
           ) {
-            setFallbackModalType(null)
             setCheckoutNotePrompt({
               timing:
                 res.code === "EARLY_CHECKOUT_NOTE_REQUIRED" ? "early" : "late",
@@ -398,9 +393,7 @@ export function AttendanceView({
         })
       }
 
-      setManualLocation("")
       setNotes("")
-      setFallbackModalType(null)
       router.refresh()
     })
   }
@@ -541,11 +534,18 @@ export function AttendanceView({
 
   async function executeAutoGpsCheck(type: "in" | "out") {
     setFeedback(null)
-    setGpsFailureReason(null)
     const { coords, reason } = await acquireFreshGps()
     if (!coords) {
-      setGpsFailureReason(reason)
-      setFallbackModalType(type)
+      setFeedback({
+        type: "error",
+        title: "GPS Location Required",
+        text:
+          reason === "permission_denied"
+            ? "Location permission is blocked in your browser or phone settings. Please allow Location access and try again."
+            : reason === "insecure_origin"
+              ? "GPS requires a secure HTTPS connection. Please open the portal over HTTPS and try again."
+              : "Could not acquire a GPS signal. Please enable Location Services on your device and try again.",
+      })
       return
     }
 
@@ -577,27 +577,6 @@ export function AttendanceView({
     }
   }
 
-  function handleManualFallbackSubmit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    if (!fallbackModalType) return
-    if (manualLocation.trim().length < 2) {
-      setFeedback({
-        type: "error",
-        title: "Location required",
-        text: "Please enter a work location (at least 2 characters).",
-      })
-      return
-    }
-    submitAttendance(fallbackModalType, {
-      mode: "manual",
-      lat: null,
-      lng: null,
-      accuracy: null,
-      manualLocation: manualLocation.trim(),
-      notes: notes.trim() || null,
-    })
-  }
-
   const buildAttendanceParams = React.useCallback(
     (overrides?: {
       page?: number
@@ -605,6 +584,7 @@ export function AttendanceView({
       startDate?: string
       endDate?: string
       status?: string
+      employeeId?: string
       departmentId?: string
       supervisorId?: string
       shiftId?: string
@@ -626,11 +606,13 @@ export function AttendanceView({
       if (nextStatus !== "all") params.set("status", nextStatus)
 
       if (isAdminViewer) {
+        const nextEmp = overrides?.employeeId ?? empFilter
         const nextDept = overrides?.departmentId ?? deptFilter
         const nextSup = overrides?.supervisorId ?? supFilter
         const nextShift = overrides?.shiftId ?? shiftFilter
         const nextLoc = overrides?.locationMode ?? locModeFilter
         const nextSort = overrides?.sort ?? sortFilter
+        if (nextEmp && nextEmp !== "all") params.set("emp", nextEmp)
         if (nextDept !== "all") params.set("dept", nextDept)
         if (nextSup !== "all") params.set("sup", nextSup)
         if (nextShift !== "all") params.set("shift", nextShift)
@@ -651,6 +633,7 @@ export function AttendanceView({
       endDate,
       searchQuery,
       statusFilter,
+      empFilter,
       deptFilter,
       supFilter,
       shiftFilter,
@@ -711,6 +694,11 @@ export function AttendanceView({
       if (searchVal) {
         params.set("search", searchVal)
         params.delete("q")
+      }
+      const empVal = params.get("emp")
+      if (empVal) {
+        params.set("employeeId", empVal)
+        params.delete("emp")
       }
       const deptVal = params.get("dept")
       if (deptVal) {
@@ -773,6 +761,7 @@ export function AttendanceView({
     setEndDate(data.todayEat)
     setSearchQuery("")
     setStatusFilter("all")
+    setEmpFilter("all")
     setDeptFilter("all")
     setSupFilter("all")
     setShiftFilter("all")
@@ -835,6 +824,7 @@ export function AttendanceView({
     startDate !== data.todayEat ||
     (isAdminViewer &&
       (endDate !== startDate ||
+        empFilter !== "all" ||
         deptFilter !== "all" ||
         supFilter !== "all" ||
         shiftFilter !== "all" ||
@@ -1145,82 +1135,6 @@ export function AttendanceView({
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
-
-              <Dialog
-                open={fallbackModalType !== null}
-                onOpenChange={(open) => {
-                  if (!open) setFallbackModalType(null)
-                }}
-              >
-                <DialogContent className="sm:max-w-md">
-                  <DialogHeader>
-                    <DialogTitle>
-                      {gpsFailureReason === "insecure_origin"
-                        ? "Enter Your Work Location"
-                        : "GPS Signal Unavailable"}
-                    </DialogTitle>
-                    <DialogDescription>
-                      {gpsFailureReason === "insecure_origin"
-                        ? `Automatic browser GPS requires HTTPS (this page is currently opened over HTTP). Enter your current area or work location to record ${fallbackModalType === "in" ? "Check-In" : "Check-Out"}.`
-                        : gpsFailureReason === "permission_denied"
-                          ? `Location permission is blocked in your browser settings. Allow location access and retry, or enter your work location manually to record ${fallbackModalType === "in" ? "Check-In" : "Check-Out"}.`
-                          : `Browser geolocation timed out or could not get a fix. Retry GPS or enter your current area/work location to record ${fallbackModalType === "in" ? "Check-In" : "Check-Out"}.`}
-                    </DialogDescription>
-                  </DialogHeader>
-                  <form onSubmit={handleManualFallbackSubmit}>
-                    <FieldGroup className="gap-4">
-                      <Field>
-                        <FieldLabel htmlFor="fallback-loc">
-                          Current Area / Work Location
-                        </FieldLabel>
-                        <Input
-                          id="fallback-loc"
-                          value={manualLocation}
-                          onChange={(e) => setManualLocation(e.target.value)}
-                          placeholder="Kinondoni, Dar es Salaam / HQ Office"
-                          required
-                        />
-                        <FieldDescription>
-                          Recorded with authoritative EAT server timestamp.
-                        </FieldDescription>
-                      </Field>
-                      <DialogFooter>
-                        {gpsFailureReason !== "insecure_origin" &&
-                          fallbackModalType && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              disabled={gpsLoading || isPending}
-                              onClick={() => {
-                                const retryType = fallbackModalType
-                                setFallbackModalType(null)
-                                void executeAutoGpsCheck(retryType)
-                              }}
-                            >
-                              {gpsLoading ? <Spinner /> : <LocateFixed />}
-                              <span>Retry GPS</span>
-                            </Button>
-                          )}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => setFallbackModalType(null)}
-                        >
-                          Cancel
-                        </Button>
-                        <Button type="submit" disabled={isPending}>
-                          {isPending ? <Spinner /> : <MapPin />}
-                          <span>
-                            {fallbackModalType === "in"
-                              ? "Confirm Check-In"
-                              : "Confirm Check-Out"}
-                          </span>
-                        </Button>
-                      </DialogFooter>
-                    </FieldGroup>
-                  </form>
-                </DialogContent>
-              </Dialog>
 
               {todayRec?.checkInAt && todayRec?.checkOutAt && (
                 <Alert
@@ -1663,7 +1577,37 @@ export function AttendanceView({
                 </div>
 
                 {isAdminViewer && (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <Field>
+                      <FieldLabel>Employee</FieldLabel>
+                      <Select
+                        value={empFilter}
+                        onValueChange={(value) => {
+                          if (!value) return
+                          setEmpFilter(value)
+                          navigateWithFilters({ employeeId: value, page: 1 })
+                        }}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue>
+                            {empFilter === "all"
+                              ? "All Employees"
+                              : ((filterOptions.employees ?? []).find(
+                                  (e) => e.id === empFilter
+                                )?.name ?? "Employee")}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Employees</SelectItem>
+                          {(filterOptions.employees ?? []).map((e) => (
+                            <SelectItem key={e.id} value={e.id}>
+                              {e.name} ({e.employeeCode})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+
                     <Field>
                       <FieldLabel>Department</FieldLabel>
                       <Select
@@ -1805,6 +1749,24 @@ export function AttendanceView({
                     <span className="text-[11px] font-medium text-muted-foreground">
                       Active filters:
                     </span>
+                    {empFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmpFilter("all")
+                          navigateWithFilters({ employeeId: "all", page: 1 })
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                      >
+                        <span>
+                          Employee:{" "}
+                          {(filterOptions.employees ?? []).find(
+                            (e) => e.id === empFilter
+                          )?.name ?? "Selected"}
+                        </span>
+                        <X className="size-3" />
+                      </button>
+                    )}
                     {statusFilter !== "all" && (
                       <button
                         type="button"
@@ -1934,7 +1896,7 @@ export function AttendanceView({
                 : data.startDate}{" "}
               (EAT)
               {isAdminViewer
-                ? " · Map shows up to 100 matching GPS check-ins"
+                ? " · Map & Locations show all matching staff locations (up to 500 records)"
                 : ""}
             </CardDescription>
           </div>

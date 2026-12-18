@@ -164,6 +164,7 @@ export interface AttendanceViewProps {
       status: string
       startDate?: string
       endDate?: string
+      employeeId?: string
       departmentId?: string
       supervisorId?: string
       shiftId?: string
@@ -183,6 +184,7 @@ export interface AttendanceViewProps {
       departments: Array<{ id: string; name: string; code: string }>
       supervisors: Array<{ id: string; name: string; employeeCode: string }>
       shifts: Array<{ id: string; name: string }>
+      employees?: Array<{ id: string; name: string; employeeCode: string }>
     }
     todayOwnRecord: {
       id: string

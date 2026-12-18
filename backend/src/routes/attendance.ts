@@ -6,6 +6,7 @@ import {
   eq,
   gte,
   ilike,
+  inArray,
   isNull,
   lte,
   or,
@@ -64,32 +65,27 @@ import { rateLimit } from "../middleware/rate-limit.js"
 export const MAX_DAILY_CHECKOUT_UNDOS = 2
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
-const locationPayloadSchema = z
-  .object({
-    mode: z.enum(["gps", "manual"]),
-    lat: z.number().min(-90).max(90).nullable().optional(),
-    lng: z.number().min(-180).max(180).nullable().optional(),
-    accuracy: z.number().int().min(0).max(100000).nullable().optional(),
-    manualLocation: z.string().trim().max(255).nullable().optional(),
-    notes: z.string().trim().max(500).nullable().optional(),
-  })
-  .superRefine((val, ctx) => {
-    if (val.mode === "gps" && (val.lat == null || val.lng == null)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "GPS coordinates are required when using GPS mode.",
-      })
-    }
-    if (
-      val.mode === "manual" &&
-      (!val.manualLocation || val.manualLocation.trim().length < 2)
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Please enter a manual work location (at least 2 characters).",
-      })
-    }
-  })
+const locationPayloadSchema = z.object({
+  mode: z.literal("gps", {
+    error:
+      "GPS location is required to record attendance. Please enable location access and try again.",
+  }),
+  lat: z
+    .number({
+      error: "GPS latitude is required to record attendance.",
+    })
+    .min(-90)
+    .max(90),
+  lng: z
+    .number({
+      error: "GPS longitude is required to record attendance.",
+    })
+    .min(-180)
+    .max(180),
+  accuracy: z.number().int().min(0).max(100000).nullable().optional(),
+  manualLocation: z.null().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+})
 
 const undoCheckOutSchema = z.object({
   reason: z
@@ -291,7 +287,7 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
 
   const cached = await cachedQuery(
     {
-      key: `attendance:pg:v6:${session.user.role}:${viewerIsAdmin ? "adm" : "std"}:${session.user.id}:${JSON.stringify(filters)}`,
+      key: `attendance:pg:v7:${session.user.role}:${viewerIsAdmin ? "adm" : "std"}:${session.user.id}:${JSON.stringify(filters)}`,
       tags: ["attendance", "employees", "shifts", "departments"],
       ttlSeconds: 120,
     },
@@ -384,6 +380,7 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
         deptOptions,
         supOptions,
         shiftOptions,
+        empOptions,
       ] = await Promise.all([
         db
           .select({ count: sql<number>`COUNT(*)` })
@@ -439,15 +436,13 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
                 eq(employeeProfiles.supervisorId, supProfile.id)
               )
               .leftJoin(supUser, eq(supProfile.id, supUser.id))
-              .where(
-                and(
-                  whereClause,
-                  sql`${attendanceRecords.checkInLat} IS NOT NULL`,
-                  sql`${attendanceRecords.checkInLng} IS NOT NULL`
-                )
+              .where(whereClause)
+              .orderBy(
+                desc(attendanceRecords.attendanceDate),
+                desc(attendanceRecords.checkInAt),
+                attendanceRecords.id
               )
-              .orderBy(desc(attendanceRecords.checkInAt), attendanceRecords.id)
-              .limit(101)
+              .limit(501)
           : Promise.resolve([]),
         viewerIsAdmin
           ? db
@@ -487,6 +482,24 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               .from(shifts)
               .where(eq(shifts.isActive, true))
               .orderBy(shifts.name)
+          : Promise.resolve([]),
+        viewerIsAdmin
+          ? db
+              .select({
+                id: employeeProfiles.id,
+                name: user.name,
+                employeeCode: employeeProfiles.employeeCode,
+              })
+              .from(employeeProfiles)
+              .innerJoin(user, eq(employeeProfiles.id, user.id))
+              .where(
+                and(
+                  eq(employeeProfiles.isActive, true),
+                  eq(user.banned, false),
+                  inArray(user.role, ["employee", "supervisor"])
+                )
+              )
+              .orderBy(user.name)
           : Promise.resolve([]),
       ])
 
@@ -568,12 +581,20 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
           }),
         })),
         mapPins: viewerIsAdmin
-          ? allMapRows.slice(0, 100).map((m) => ({
+          ? allMapRows.slice(0, 500).map((m) => ({
               ...m,
               supervisorName: m.supervisorName ?? "Executive / Direct",
               shiftName: m.shiftName ?? "Unassigned",
-              lat: Number(m.checkInLat),
-              lng: Number(m.checkInLng),
+              lat: m.checkInLat
+                ? Number(m.checkInLat)
+                : m.checkOutLat
+                  ? Number(m.checkOutLat)
+                  : null,
+              lng: m.checkInLng
+                ? Number(m.checkInLng)
+                : m.checkOutLng
+                  ? Number(m.checkOutLng)
+                  : null,
               checkInAt: m.checkInAt?.toISOString() ?? null,
               checkOutAt: m.checkOutAt?.toISOString() ?? null,
               isEarlyCheckout: Boolean(m.isEarlyCheckout),
@@ -582,18 +603,24 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
               checkoutEvents: Array.isArray(m.checkoutEvents)
                 ? m.checkoutEvents
                 : [],
-              locationLabel: m.checkInManualLocation ?? "GPS Check-In",
+              locationLabel: formatCheckInLocationLabel({
+                lat: m.checkInLat,
+                lng: m.checkInLng,
+                accuracy: m.checkInAccuracy,
+                manualLocation: m.checkInManualLocation,
+              }),
             }))
           : [],
         mapSummary: {
-          limit: 100,
-          count: viewerIsAdmin ? Math.min(100, allMapRows.length) : 0,
-          mayBeTruncated: viewerIsAdmin ? allMapRows.length > 100 : false,
+          limit: 500,
+          count: viewerIsAdmin ? Math.min(500, allMapRows.length) : 0,
+          mayBeTruncated: viewerIsAdmin ? allMapRows.length > 500 : false,
         },
         filterOptions: {
           departments: deptOptions,
           supervisors: supOptions,
           shifts: shiftOptions,
+          employees: empOptions,
         },
         pagination: {
           page: effectivePage,
@@ -607,6 +634,7 @@ attendanceRoutes.get("/", requireAuth(), async (c) => {
           endDate: filters.endDate,
           status: filters.status,
           search: filters.search,
+          employeeId: filters.employeeId,
           departmentId: filters.departmentId,
           supervisorId: filters.supervisorId,
           shiftId: filters.shiftId,
@@ -770,11 +798,6 @@ attendanceRoutes.post("/check-in", requireStaff(), async (c) => {
 
   const now = new Date()
   const attendanceDate = getEatDateString(now)
-  const shouldReverseGeocode =
-    parsed.data.mode === "gps" &&
-    !parsed.data.manualLocation?.trim() &&
-    parsed.data.lat != null &&
-    parsed.data.lng != null
 
   const [existing, resolvedArea] = await Promise.all([
     db
@@ -787,9 +810,7 @@ attendanceRoutes.post("/check-in", requireStaff(), async (c) => {
         )
       )
       .limit(1),
-    shouldReverseGeocode
-      ? resolveAreaName(parsed.data.lat!, parsed.data.lng!)
-      : Promise.resolve(null),
+    resolveAreaName(parsed.data.lat, parsed.data.lng),
   ])
 
   if (existing[0]) {
@@ -799,7 +820,7 @@ attendanceRoutes.post("/check-in", requireStaff(), async (c) => {
     )
   }
 
-  const areaLabel = parsed.data.manualLocation?.trim() || resolvedArea || null
+  const areaLabel = resolvedArea || null
   const shiftConfig =
     session.profile.shiftId && session.profile.shiftStartTime
       ? {
@@ -911,11 +932,6 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
 
   const now = new Date()
   const attendanceDate = getEatDateString(now)
-  const shouldReverseGeocode =
-    parsed.data.mode === "gps" &&
-    !parsed.data.manualLocation?.trim() &&
-    parsed.data.lat != null &&
-    parsed.data.lng != null
 
   const [existing, resolvedArea] = await Promise.all([
     db
@@ -936,9 +952,7 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
         )
       )
       .limit(1),
-    shouldReverseGeocode
-      ? resolveAreaName(parsed.data.lat!, parsed.data.lng!)
-      : Promise.resolve(null),
+    resolveAreaName(parsed.data.lat, parsed.data.lng),
   ])
 
   const record = existing[0]
@@ -976,7 +990,7 @@ attendanceRoutes.post("/check-out", requireStaff(), async (c) => {
         .limit(1)
     : []
 
-  const areaLabel = parsed.data.manualLocation?.trim() || resolvedArea || null
+  const areaLabel = resolvedArea || null
   const workedMinutes = computeWorkedMinutes(record.checkInAt, now)
   const checkoutEval = evaluateCheckoutGraceWindow(
     now,

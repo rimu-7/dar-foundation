@@ -154,6 +154,7 @@ export function createLoaders(apiRequest: ApiRequest) {
       "page",
       "pageSize",
       "status",
+      "employeeId",
       "departmentId",
       "supervisorId",
       "shiftId",
@@ -164,6 +165,8 @@ export function createLoaders(apiRequest: ApiRequest) {
       if (value) query.set(key, value)
     }
     if (params.get("q")) query.set("search", params.get("q")!)
+    if (params.get("emp") && !query.has("employeeId"))
+      query.set("employeeId", params.get("emp")!)
     if (params.get("dept") && !query.has("departmentId"))
       query.set("departmentId", params.get("dept")!)
     if (params.get("sup") && !query.has("supervisorId"))
@@ -190,6 +193,7 @@ export function createLoaders(apiRequest: ApiRequest) {
         endDate?: string
         status: string
         search: string
+        employeeId?: string
         departmentId?: string
         supervisorId?: string
         shiftId?: string
@@ -227,6 +231,7 @@ export function createLoaders(apiRequest: ApiRequest) {
         status: body.filters.status,
         startDate: body.filters.startDate ?? body.filters.date,
         endDate: body.filters.endDate ?? body.filters.date,
+        employeeId: body.filters.employeeId ?? "",
         departmentId: body.filters.departmentId ?? "all",
         supervisorId: body.filters.supervisorId ?? "all",
         shiftId: body.filters.shiftId ?? "all",

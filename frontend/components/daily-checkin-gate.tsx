@@ -19,13 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { checkIn } from "@/lib/api/attendance"
@@ -70,8 +64,6 @@ export function DailyCheckInGate({
   const [signingOut, setSigningOut] = React.useState(false)
   const [isPending, startTransition] = React.useTransition()
 
-  const [mode, setMode] = React.useState<"gps" | "manual">("gps")
-  const [manualLocation, setManualLocation] = React.useState("")
   const [notes, setNotes] = React.useState("")
   const [gpsFailureReason, setGpsFailureReason] =
     React.useState<GpsFailReason>(null)
@@ -141,11 +133,11 @@ export function DailyCheckInGate({
   }, [])
 
   function completeCheckIn(payload: {
-    mode: "gps" | "manual"
-    lat: number | null
-    lng: number | null
+    mode: "gps"
+    lat: number
+    lng: number
     accuracy: number | null
-    manualLocation: string | null
+    manualLocation: null
     notes: string | null
   }) {
     setErrorMessage(null)
@@ -183,7 +175,6 @@ export function DailyCheckInGate({
     const { coords, reason } = await acquireFreshGps()
     if (!coords) {
       setGpsFailureReason(reason)
-      setMode("manual")
       return
     }
     completeCheckIn({
@@ -192,24 +183,6 @@ export function DailyCheckInGate({
       lng: coords.lng,
       accuracy: coords.accuracy,
       manualLocation: null,
-      notes: notes.trim() || null,
-    })
-  }
-
-  function handleManualSubmit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    if (manualLocation.trim().length < 2) {
-      setErrorMessage(
-        "Please enter your current work site or office location (at least 2 characters)."
-      )
-      return
-    }
-    completeCheckIn({
-      mode: "manual",
-      lat: null,
-      lng: null,
-      accuracy: null,
-      manualLocation: manualLocation.trim(),
       notes: notes.trim() || null,
     })
   }
@@ -307,15 +280,15 @@ export function DailyCheckInGate({
           </div>
 
           {gpsFailureReason && (
-            <Alert>
+            <Alert variant="destructive">
               <AlertCircle />
-              <AlertTitle>GPS unavailable — use manual location</AlertTitle>
+              <AlertTitle>GPS Location Required</AlertTitle>
               <AlertDescription>
                 {gpsFailureReason === "permission_denied"
-                  ? "Browser location permission was blocked. Enter your current work site manually below to check in."
+                  ? "Location permission is blocked in your browser or phone settings. Please allow Location access for this site and tap Retry GPS Check-In."
                   : gpsFailureReason === "insecure_origin"
-                    ? "GPS requires HTTPS or localhost. Enter your current work site manually below."
-                    : "Could not acquire a GPS fix indoors. Enter your current work site manually below."}
+                    ? "GPS requires a secure HTTPS connection. Please open the portal over HTTPS and try again."
+                    : "Could not acquire a GPS signal. Move near a window or enable Location Services on your device, then tap Retry GPS Check-In."}
               </AlertDescription>
             </Alert>
           )}
@@ -327,124 +300,44 @@ export function DailyCheckInGate({
             </Alert>
           )}
 
-          {mode === "gps" ? (
-            <div className="space-y-4">
-              <FieldGroup className="gap-3">
-                <Field>
-                  <FieldLabel htmlFor="gate-checkin-notes">
-                    Arrival Notes (Optional)
-                  </FieldLabel>
-                  <Textarea
-                    id="gate-checkin-notes"
-                    rows={2}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="e.g. Starting field visits at Kinondoni ward..."
-                    disabled={busy}
-                  />
-                </Field>
-              </FieldGroup>
-
-              <div className="flex flex-col gap-2">
-                <Button
-                  type="button"
-                  size="lg"
-                  className="w-full"
+          <div className="space-y-4">
+            <FieldGroup className="gap-3">
+              <Field>
+                <FieldLabel htmlFor="gate-checkin-notes">
+                  Arrival Notes (Optional)
+                </FieldLabel>
+                <Textarea
+                  id="gate-checkin-notes"
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="e.g. Starting field visits at Kinondoni ward..."
                   disabled={busy}
-                  onClick={() => void handleGpsCheckIn()}
-                >
-                  {gpsLoading || isPending ? <Spinner /> : <LocateFixed />}
-                  <span>
-                    {gpsLoading
-                      ? "Acquiring GPS Location..."
-                      : isPending
-                        ? "Recording Check-In..."
-                        : "Check In Now with GPS"}
-                  </span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="w-full"
-                  disabled={busy}
-                  onClick={() => {
-                    setErrorMessage(null)
-                    setMode("manual")
-                  }}
-                >
-                  <MapPin />
-                  <span>Enter Work Site Manually Instead</span>
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <form onSubmit={handleManualSubmit} className="space-y-4">
-              <FieldGroup className="gap-3">
-                <Field>
-                  <FieldLabel htmlFor="gate-manual-location">
-                    Current Work Site / Office Location
-                  </FieldLabel>
-                  <Input
-                    id="gate-manual-location"
-                    value={manualLocation}
-                    onChange={(e) => setManualLocation(e.target.value)}
-                    placeholder="e.g. Upanga HQ, Dar es Salaam"
-                    autoFocus
-                    disabled={busy}
-                    required
-                  />
-                  <FieldDescription>
-                    Recorded with your Africa/Dar_es_Salaam arrival timestamp.
-                  </FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="gate-manual-notes">
-                    Arrival Notes (Optional)
-                  </FieldLabel>
-                  <Textarea
-                    id="gate-manual-notes"
-                    rows={2}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="e.g. Indoor warehouse check-in..."
-                    disabled={busy}
-                  />
-                </Field>
-              </FieldGroup>
+                />
+              </Field>
+            </FieldGroup>
 
-              <div className="flex flex-col gap-2">
-                <Button
-                  type="submit"
-                  size="lg"
-                  className="w-full"
-                  disabled={busy || manualLocation.trim().length < 2}
-                >
-                  {isPending ? <Spinner /> : <LogIn />}
-                  <span>
-                    {isPending
+            <div className="flex flex-col gap-2">
+              <Button
+                type="button"
+                size="lg"
+                className="w-full"
+                disabled={busy}
+                onClick={() => void handleGpsCheckIn()}
+              >
+                {gpsLoading || isPending ? <Spinner /> : <LocateFixed />}
+                <span>
+                  {gpsLoading
+                    ? "Acquiring GPS Location..."
+                    : isPending
                       ? "Recording Check-In..."
-                      : "Confirm Manual Check-In"}
-                  </span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="w-full"
-                  disabled={busy}
-                  onClick={() => {
-                    setErrorMessage(null)
-                    setGpsFailureReason(null)
-                    setMode("gps")
-                  }}
-                >
-                  <LocateFixed />
-                  <span>Try GPS Check-In Again</span>
-                </Button>
-              </div>
-            </form>
-          )}
+                      : gpsFailureReason
+                        ? "Retry GPS Check-In"
+                        : "Check In Now with GPS"}
+                </span>
+              </Button>
+            </div>
+          </div>
 
           <DialogFooter className="border-t border-border/60 pt-3 sm:justify-between">
             <span className="self-center text-[11px] text-muted-foreground">
